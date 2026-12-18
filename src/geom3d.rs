@@ -15,6 +15,11 @@ pub fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+/// `a − s·b`.
+pub fn sub_scaled(a: [f64; 3], b: [f64; 3], s: f64) -> [f64; 3] {
+    [a[0] - s * b[0], a[1] - s * b[1], a[2] - s * b[2]]
+}
+
 pub fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -59,12 +64,8 @@ pub fn rotate_about_axis(
         let p = coords[i as usize];
         let v = sub(p, origin);
         let par = dot(v, axis_unit);
-        // v = v_parallel + v_perp; only v_perp turns.
-        let perp = [
-            v[0] - par * axis_unit[0],
-            v[1] - par * axis_unit[1],
-            v[2] - par * axis_unit[2],
-        ];
+        // Only the part of v perpendicular to the axis turns.
+        let perp = sub_scaled(v, axis_unit, par);
         let tang = cross(axis_unit, perp);
         coords[i as usize] = [
             origin[0] + par * axis_unit[0] + c * perp[0] + s * tang[0],

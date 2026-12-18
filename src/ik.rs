@@ -106,19 +106,8 @@ fn response(coords: &[[f64; 3]], dof: &Dof, a: u32, b: u32) -> Option<(f64, f64,
 
     let v = geom3d::sub(coords[b as usize], p);
     let par = geom3d::dot(v, axis);
-    let perp = [
-        v[0] - par * axis[0],
-        v[1] - par * axis[1],
-        v[2] - par * axis[2],
-    ];
-    let w = {
-        let t = geom3d::sub(coords[a as usize], p);
-        [
-            t[0] - par * axis[0],
-            t[1] - par * axis[1],
-            t[2] - par * axis[2],
-        ]
-    };
+    let perp = geom3d::sub_scaled(v, axis, par);
+    let w = geom3d::sub_scaled(geom3d::sub(coords[a as usize], p), axis, par);
 
     let c = geom3d::dot(w, w) + geom3d::dot(perp, perp);
     let p_term = geom3d::dot(w, perp);
