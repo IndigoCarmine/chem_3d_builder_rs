@@ -261,284 +261,22 @@ pub fn panel(
         theme::group_label(ui, "3D 編集");
         ui.add_space(6.0);
 
-        // ── selection ──
-        row(ui, "アンカー", edit.selection.anchor.map(label_of));
-        row(
-            ui,
-            "結合",
-            edit.bond_atoms
-                .filter(|_| edit.selection.bond.is_some())
-                .map(|(a, b)| format!("{} – {}", label_of(a), label_of(b))),
-        );
-        row(
-            ui,
-            "対象原子",
-            (!edit.picked.is_empty()).then(|| {
-                edit.picked
-                    .iter()
-                    .map(|&i| label_of(i))
-                    .collect::<Vec<_>>()
-                    .join(" , ")
-            }),
-        );
-        if ui.button("選択を解除").clicked() {
-            edit.selection.clear();
-            edit.bond_atoms = None;
-            edit.moving.clear();
-            edit.picked.clear();
-            edit.report = None;
+        selection_section(ui, edit, label_of);
+        section_break(ui);
+        action = dihedral_section(ui, edit, &readout);
+        section_break(ui);
+        if let Some(solve) = solver_section(ui, edit, &readout) {
+            action = Some(solve);
         }
-
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(6.0);
-
-        // ── dihedral ──
-        ui.label(RichText::new("二面角").size(12.0).color(PAL.label));
-        match readout.torsion_degrees {
-            Some(current) => {
-                if !edit.angle_active {
-                    edit.angle_input = current;
-                }
-                let dv = ui.add(
-                    egui::DragValue::new(&mut edit.angle_input)
-                        .speed(1.0)
-                        .range(-180.0..=180.0)
-                        .suffix("°"),
-                );
-                edit.angle_active = dv.has_focus() || dv.dragged();
-                if dv.changed() {
-                    action = Some(Action::SetAngle(edit.angle_input));
-                }
-                ui.label(
-                    RichText::new(
-                        "ビュー上でホイールを回すと、アンカー側を固定したまま反対側が回ります（Shift で細かく、Ctrl で粗く）。",
-                    )
-                    .size(11.0)
-                    .color(PAL.label),
-                );
-            }
-            None => {
-                edit.angle_active = false;
-                match readout.rotation_error {
-                    Some(reason) => {
-                        ui.label(RichText::new(reason).size(11.0).color(PAL.danger_text));
-                    }
-                    None => {
-                        ui.label(
-                            RichText::new(
-                                "原子を右クリックしてアンカーに、結合を左クリックして回転軸にします。",
-                            )
-                            .size(11.0)
-                            .color(PAL.label),
-                        );
-                    }
-                }
-            }
-        }
-
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(6.0);
-
-        // ── inverse kinematics ──
-        ui.label(
-            RichText::new("逆運動学（2原子の距離）")
-                .size(12.0)
-                .color(PAL.label),
-        );
-        row(
-            ui,
-            "現在",
-            readout.pair_distance.map(|d| format!("{d:.3} Å")),
-        );
-
-        ui.radio_value(&mut edit.goal_kind, GoalKind::Distance, "距離を指定");
-        ui.horizontal(|ui| {
-            ui.add_space(20.0);
-            ui.add_enabled(
-                edit.goal_kind == GoalKind::Distance,
-                egui::DragValue::new(&mut edit.target_distance)
-                    .speed(0.05)
-                    .range(0.5..=100.0)
-                    .suffix(" Å"),
-            );
-        });
-        ui.radio_value(&mut edit.goal_kind, GoalKind::Far, "できるだけ遠く");
-        ui.radio_value(&mut edit.goal_kind, GoalKind::Near, "できるだけ近く");
-
-        ui.add_space(6.0);
-        if ui
-            .add_enabled(edit.ik_pair().is_some(), egui::Button::new("解く"))
-            .on_disabled_hover_text("3D ビューで原子を2つ左クリックしてください。")
-            .clicked()
-        {
-            action = Some(Action::Solve(edit.goal()));
-        }
-
-        if let Some(report) = &edit.report {
-            ui.add_space(4.0);
-            ui.label(RichText::new(report).size(11.0));
-        }
-
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(6.0);
-
-        // ── MM constraints ──
-        ui.label(
-            RichText::new("MM 制約")
-                .size(12.0)
-                .color(PAL.label),
-        );
-        ui.horizontal(|ui| {
-            for &kind in Kind::ALL {
-                ui.radio_value(&mut edit.constraint_kind, kind, kind.label());
-            }
-        });
-
-        let kind = edit.constraint_kind;
-        let picked: Option<Vec<u32>> = edit.constraint_atoms(kind).map(|a| a.to_vec());
-        row(
-            ui,
-            "対象",
-            picked.as_ref().map(|a| {
-                a.iter()
-                    .map(|&i| label_of(i))
-                    .collect::<Vec<_>>()
-                    .join(" – ")
-            }),
-        );
-        row(
-            ui,
-            "現在",
-            readout
-                .pending_constraint
-                .map(|v| format!("{v:.3} {}", kind.unit())),
-        );
-
-        match (&picked, readout.pending_constraint) {
-            (Some(atoms), Some(current)) => {
-                let key = (kind, atoms.clone());
-                if edit.constraint_seeded_for.as_ref() != Some(&key) {
-                    edit.constraint_target = current;
-                    edit.constraint_seeded_for = Some(key);
-                }
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("目標").size(11.0).color(PAL.label));
-                    ui.add(
-                        egui::DragValue::new(&mut edit.constraint_target)
-                            .speed(if kind == Kind::Distance { 0.02 } else { 1.0 })
-                            .range(kind.range())
-                            .suffix(format!(" {}", kind.unit())),
-                    );
-                });
-
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .small_button("現在値")
-                        .on_hover_text(format!("{current:.3} {}", kind.unit()))
-                        .clicked()
-                    {
-                        edit.constraint_target = current;
-                    }
-                    for (name, value) in kind.presets() {
-                        if ui
-                            .small_button(*name)
-                            .on_hover_text(format!("{value} {}", kind.unit()))
-                            .clicked()
-                        {
-                            edit.constraint_target = *value;
-                        }
-                    }
-                });
-
-                ui.add_space(4.0);
-                if ui.button("＋ 制約を追加").clicked()
-                    && let Some(c) = Constraint::new(kind, atoms, edit.constraint_target)
-                {
-                    edit.constraints.push(c);
-                }
-            }
-            _ => {
-                edit.constraint_seeded_for = None;
-                ui.label(
-                    RichText::new(format!(
-                        "3D ビューで原子を{}つ左クリックしてください。",
-                        kind.arity()
-                    ))
-                    .size(11.0)
-                    .color(PAL.label),
-                );
-            }
-        }
-
-        if !edit.constraints.is_empty() {
-            ui.add_space(6.0);
-            let mut remove = None;
-            for (i, c) in edit.constraints.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    if ui
-                        .small_button("×")
-                        .on_hover_text("この制約を削除")
-                        .clicked()
-                    {
-                        remove = Some(i);
-                    }
-                    let kind = c.kind();
-                    let atoms = c
-                        .atoms()
-                        .iter()
-                        .map(|&a| label_of(a))
-                        .collect::<Vec<_>>()
-                        .join("–");
-                    ui.label(RichText::new(atoms).size(11.0));
-
-                    let mut target = c.target();
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut target)
-                                .speed(if kind == Kind::Distance { 0.02 } else { 1.0 })
-                                .range(kind.range())
-                                .suffix(format!(" {}", kind.unit())),
-                        )
-                        .changed()
-                    {
-                        c.set_target(target);
-                    }
-
-                    if let Some(v) = readout.constraint_values.get(i) {
-                        ui.label(
-                            RichText::new(format!("現在 {v:.2}"))
-                                .size(11.0)
-                                .color(PAL.label),
-                        );
-                    }
-                });
-            }
-            if let Some(i) = remove {
-                edit.constraints.remove(i);
-            }
-            match crate::constraints::conflict(&edit.constraints) {
-                Some(message) => {
-                    ui.label(RichText::new(message).size(11.0).color(PAL.danger_text));
-                }
-                None => {
-                    ui.label(
-                        RichText::new("「▶ MM 最小化」を実行すると、これらを保ったまま最適化します。")
-                            .size(11.0)
-                            .color(PAL.label),
-                    );
-                }
-            }
-        }
-
-        ui.add_space(10.0);
-        ui.separator();
-        ui.add_space(6.0);
+        section_break(ui);
+        constraints_section(ui, edit, &readout, label_of);
+        section_break(ui);
 
         if ui
-            .add_enabled(!edit.undo.is_empty(), egui::Button::new("↶ 3D 編集を取り消す"))
+            .add_enabled(
+                !edit.undo.is_empty(),
+                egui::Button::new("↶ 3D 編集を取り消す"),
+            )
             .clicked()
         {
             action = Some(Action::Undo);
@@ -546,6 +284,261 @@ pub fn panel(
     });
 
     action
+}
+
+fn selection_section(ui: &mut egui::Ui, edit: &mut Edit3d, label_of: &dyn Fn(u32) -> String) {
+    row(ui, "アンカー", edit.selection.anchor.map(label_of));
+    row(
+        ui,
+        "結合",
+        edit.bond_atoms
+            .filter(|_| edit.selection.bond.is_some())
+            .map(|(a, b)| join_labels(&[a, b], label_of, " – ")),
+    );
+    row(
+        ui,
+        "対象原子",
+        (!edit.picked.is_empty()).then(|| join_labels(&edit.picked, label_of, " , ")),
+    );
+    if ui.button("選択を解除").clicked() {
+        edit.selection.clear();
+        edit.bond_atoms = None;
+        edit.moving.clear();
+        edit.picked.clear();
+        edit.report = None;
+    }
+}
+
+fn dihedral_section(ui: &mut egui::Ui, edit: &mut Edit3d, readout: &Readout) -> Option<Action> {
+    title(ui, "二面角");
+    let Some(current) = readout.torsion_degrees else {
+        edit.angle_active = false;
+        match readout.rotation_error {
+            Some(reason) => warning(ui, reason),
+            None => hint(
+                ui,
+                "原子を右クリックしてアンカーに、結合を左クリックして回転軸にします。",
+            ),
+        }
+        return None;
+    };
+
+    if !edit.angle_active {
+        edit.angle_input = current;
+    }
+    let dv = ui.add(
+        egui::DragValue::new(&mut edit.angle_input)
+            .speed(1.0)
+            .range(-180.0..=180.0)
+            .suffix("°"),
+    );
+    edit.angle_active = dv.has_focus() || dv.dragged();
+    let action = dv.changed().then_some(Action::SetAngle(edit.angle_input));
+    hint(
+        ui,
+        "ビュー上でホイールを回すと、アンカー側を固定したまま反対側が回ります（Shift で細かく、Ctrl で粗く）。",
+    );
+    action
+}
+
+fn solver_section(ui: &mut egui::Ui, edit: &mut Edit3d, readout: &Readout) -> Option<Action> {
+    title(ui, "逆運動学（2原子の距離）");
+    row(
+        ui,
+        "現在",
+        readout.pair_distance.map(|d| format!("{d:.3} Å")),
+    );
+
+    ui.radio_value(&mut edit.goal_kind, GoalKind::Distance, "距離を指定");
+    ui.horizontal(|ui| {
+        ui.add_space(20.0);
+        ui.add_enabled(
+            edit.goal_kind == GoalKind::Distance,
+            egui::DragValue::new(&mut edit.target_distance)
+                .speed(0.05)
+                .range(0.5..=100.0)
+                .suffix(" Å"),
+        );
+    });
+    ui.radio_value(&mut edit.goal_kind, GoalKind::Far, "できるだけ遠く");
+    ui.radio_value(&mut edit.goal_kind, GoalKind::Near, "できるだけ近く");
+
+    ui.add_space(6.0);
+    let action = ui
+        .add_enabled(edit.ik_pair().is_some(), egui::Button::new("解く"))
+        .on_disabled_hover_text("3D ビューで原子を2つ左クリックしてください。")
+        .clicked()
+        .then(|| Action::Solve(edit.goal()));
+
+    if let Some(report) = &edit.report {
+        ui.add_space(4.0);
+        ui.label(RichText::new(report).size(11.0));
+    }
+    action
+}
+
+fn constraints_section(
+    ui: &mut egui::Ui,
+    edit: &mut Edit3d,
+    readout: &Readout,
+    label_of: &dyn Fn(u32) -> String,
+) {
+    title(ui, "MM 制約");
+    ui.horizontal(|ui| {
+        for &kind in Kind::ALL {
+            ui.radio_value(&mut edit.constraint_kind, kind, kind.label());
+        }
+    });
+    new_constraint(ui, edit, readout, label_of);
+    if !edit.constraints.is_empty() {
+        constraint_list(ui, edit, readout, label_of);
+    }
+}
+
+/// The target box, presets and add button for a restraint over the picked atoms.
+fn new_constraint(
+    ui: &mut egui::Ui,
+    edit: &mut Edit3d,
+    readout: &Readout,
+    label_of: &dyn Fn(u32) -> String,
+) {
+    let kind = edit.constraint_kind;
+    let picked: Option<Vec<u32>> = edit.constraint_atoms(kind).map(|a| a.to_vec());
+    row(
+        ui,
+        "対象",
+        picked.as_deref().map(|a| join_labels(a, label_of, " – ")),
+    );
+    row(
+        ui,
+        "現在",
+        readout
+            .pending_constraint
+            .map(|v| format!("{v:.3} {}", kind.unit())),
+    );
+
+    let (Some(atoms), Some(current)) = (picked, readout.pending_constraint) else {
+        edit.constraint_seeded_for = None;
+        hint(
+            ui,
+            format!(
+                "3D ビューで原子を{}つ左クリックしてください。",
+                kind.arity()
+            ),
+        );
+        return;
+    };
+
+    let key = (kind, atoms.clone());
+    if edit.constraint_seeded_for.as_ref() != Some(&key) {
+        edit.constraint_target = current;
+        edit.constraint_seeded_for = Some(key);
+    }
+    ui.horizontal(|ui| {
+        hint(ui, "目標");
+        ui.add(target_drag(&mut edit.constraint_target, kind));
+    });
+
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .small_button("現在値")
+            .on_hover_text(format!("{current:.3} {}", kind.unit()))
+            .clicked()
+        {
+            edit.constraint_target = current;
+        }
+        for (name, value) in kind.presets() {
+            if ui
+                .small_button(*name)
+                .on_hover_text(format!("{value} {}", kind.unit()))
+                .clicked()
+            {
+                edit.constraint_target = *value;
+            }
+        }
+    });
+
+    ui.add_space(4.0);
+    if ui.button("＋ 制約を追加").clicked()
+        && let Some(c) = Constraint::new(kind, &atoms, edit.constraint_target)
+    {
+        edit.constraints.push(c);
+    }
+}
+
+/// The existing restraints, each removable and with an editable target.
+fn constraint_list(
+    ui: &mut egui::Ui,
+    edit: &mut Edit3d,
+    readout: &Readout,
+    label_of: &dyn Fn(u32) -> String,
+) {
+    ui.add_space(6.0);
+    let mut remove = None;
+    for (i, c) in edit.constraints.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            if ui
+                .small_button("×")
+                .on_hover_text("この制約を削除")
+                .clicked()
+            {
+                remove = Some(i);
+            }
+            ui.label(RichText::new(join_labels(&c.atoms(), label_of, "–")).size(11.0));
+
+            let mut target = c.target();
+            if ui.add(target_drag(&mut target, c.kind())).changed() {
+                c.set_target(target);
+            }
+
+            if let Some(v) = readout.constraint_values.get(i) {
+                hint(ui, format!("現在 {v:.2}"));
+            }
+        });
+    }
+    if let Some(i) = remove {
+        edit.constraints.remove(i);
+    }
+    match crate::constraints::conflict(&edit.constraints) {
+        Some(message) => warning(ui, message),
+        None => hint(
+            ui,
+            "「▶ MM 最小化」を実行すると、これらを保ったまま最適化します。",
+        ),
+    }
+}
+
+fn target_drag(value: &mut f64, kind: Kind) -> egui::DragValue<'_> {
+    egui::DragValue::new(value)
+        .speed(if kind == Kind::Distance { 0.02 } else { 1.0 })
+        .range(kind.range())
+        .suffix(format!(" {}", kind.unit()))
+}
+
+fn join_labels(atoms: &[u32], label_of: &dyn Fn(u32) -> String, sep: &str) -> String {
+    atoms
+        .iter()
+        .map(|&i| label_of(i))
+        .collect::<Vec<_>>()
+        .join(sep)
+}
+
+fn section_break(ui: &mut egui::Ui) {
+    ui.add_space(10.0);
+    ui.separator();
+    ui.add_space(6.0);
+}
+
+fn title(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(12.0).color(PAL.label));
+}
+
+fn hint(ui: &mut egui::Ui, text: impl Into<String>) {
+    ui.label(RichText::new(text).size(11.0).color(PAL.label));
+}
+
+fn warning(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(11.0).color(PAL.danger_text));
 }
 
 /// One `label   value` line, with an em dash where there is nothing selected.
