@@ -19,13 +19,8 @@ impl FfKind {
         FfKind::Ghemical,
     ];
 
-    pub fn label(&self) -> &'static str {
-        self.ob_id()
-    }
-
-    /// The plugin id OpenBabel resolves this force field by. These five are the
-    /// whole runnable line-up: OpenBabel 3.2.1 excludes `forcefieldmm2.cpp` from
-    /// its build, so MM2 has no implementation to select.
+    /// OpenBabel's plugin id, also shown in the UI. There is no MM2: OpenBabel
+    /// 3.2.1 does not build it.
     pub fn ob_id(&self) -> &'static str {
         match self {
             FfKind::Uff => "UFF",
@@ -36,11 +31,8 @@ impl FfKind {
         }
     }
 
-    /// The unit the force field reports energies in. Not uniform across the
-    /// line-up, so an energy is only meaningful next to its own force field's
-    /// unit. Hardcoded because reading it from OpenBabel takes the global lock,
-    /// which the read-out cannot afford per frame — `energy_unit_matches_openbabel`
-    /// keeps these honest.
+    /// Hardcoded because asking OpenBabel takes its global lock, too costly per
+    /// frame; a test checks these against OpenBabel.
     pub fn energy_unit(&self) -> &'static str {
         match self {
             FfKind::Mmff94 | FfKind::Mmff94s => "kcal/mol",
@@ -61,12 +53,11 @@ mod tests {
                 openbabel::forcefield_energy_unit(k.ob_id()).as_deref(),
                 Some(k.energy_unit()),
                 "{} reports a different unit than we label it with",
-                k.label()
+                k.ob_id()
             );
         }
     }
 
-    /// OpenBabel 3.2.1 ships no runnable MM2, which is why `FfKind` dropped it.
     #[test]
     fn mm2_is_not_available() {
         let _ob = crate::test_support::ob_guard();
