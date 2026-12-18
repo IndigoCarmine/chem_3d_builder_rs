@@ -99,6 +99,14 @@ fn build_scene(
     )
 }
 
+fn svg_points<'a>(points: impl IntoIterator<Item = &'a egui::Pos2>) -> String {
+    points
+        .into_iter()
+        .map(|p| format!("{:.2},{:.2}", p.x, p.y))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn xml_escape(c: char) -> String {
     match c {
         '&' => "&amp;".into(),
@@ -133,12 +141,7 @@ fn molecule_to_svg(mol: &Molecule) -> String {
     );
 
     for poly in &scene.ring_fills {
-        let pts = poly
-            .points
-            .iter()
-            .map(|p| format!("{:.2},{:.2}", p.x, p.y))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let pts = svg_points(&poly.points);
         let [r, g, b, a] = poly.rgba;
         s.push_str(&format!(
             r#"<polygon points="{pts}" fill="rgb({r},{g},{b})" fill-opacity="{:.3}"/>"#,
@@ -154,11 +157,7 @@ fn molecule_to_svg(mol: &Molecule) -> String {
             ));
         }
         for fill in &bond.fills {
-            let pts = fill
-                .iter()
-                .map(|p| format!("{:.2},{:.2}", p.x, p.y))
-                .collect::<Vec<_>>()
-                .join(" ");
+            let pts = svg_points(fill);
             s.push_str(&format!(r#"<polygon points="{pts}" fill="black"/>"#));
         }
     }
