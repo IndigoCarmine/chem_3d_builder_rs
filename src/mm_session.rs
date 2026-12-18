@@ -450,7 +450,7 @@ impl MmState {
                     *self = MmState::Idle { mol, badge };
                     return PollOutcome::Failed(format!(
                         "{} 力場での最小化に失敗しました。",
-                        ff.label()
+                        ff.ob_id()
                     ));
                 }
                 // Stamp how the run ended onto the last frame's readings.
@@ -645,7 +645,7 @@ mod tests {
         let _ob = crate::test_support::ob_guard();
         let mol = ethanol();
         for k in FfKind::ALL {
-            assert!(mol.energy(k.ob_id()).is_some(), "{} unavailable", k.label());
+            assert!(mol.energy(k.ob_id()).is_some(), "{} unavailable", k.ob_id());
         }
     }
 }

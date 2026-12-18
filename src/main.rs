@@ -679,10 +679,10 @@ impl App {
             theme::group_label(ui, "力場");
             ui.add_enabled_ui(!running, |ui| {
                 egui::ComboBox::from_id_salt("ff_kind")
-                    .selected_text(self.ff_kind.label())
+                    .selected_text(self.ff_kind.ob_id())
                     .show_ui(ui, |ui| {
                         for k in FfKind::ALL {
-                            ui.selectable_value(&mut self.ff_kind, k, k.label());
+                            ui.selectable_value(&mut self.ff_kind, k, k.ob_id());
                         }
                     });
             });
