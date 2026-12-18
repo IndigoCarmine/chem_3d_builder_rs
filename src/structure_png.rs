@@ -1,18 +1,8 @@
-//! Rasterise the 2D structure editor's molecule to a PNG on every platform.
+//! Rasterise the 2D editor's molecule to PNG on every platform.
 //!
-//! chembuider-rs has its own `molecule::image::molecule_to_png`, but that module
-//! is `#[cfg(windows)]` — it lives next to the ChemDraw clipboard / EMF plumbing
-//! that genuinely needs the `windows`/`gdi32` stack, and its `resvg` dependency
-//! is declared only under `[target.'cfg(windows)'.dependencies]`. The PNG path
-//! itself is pure resvg and works anywhere, so we rebuild it here from the
-//! crate's *public* scene API (`chembuider_rs::widget::scene`) and depend on
-//! resvg ourselves. This keeps "2D 構造式 (PNG)" available on Linux and macOS
-//! without patching the upstream crate.
-//!
-//! The geometry is produced exactly as upstream does — same `SCALE_FACTOR`, same
-//! `build_labels`/`build_bonds`/`build_ring_fills`, same egui font stack for
-//! label layout — so the exported picture matches what the on-screen editor and
-//! the Windows exporter draw.
+//! chembuider-rs's own `molecule_to_png` is Windows-only, so this rebuilds it
+//! from the crate's public scene API, with the same scale and label layout as
+//! the on-screen editor.
 
 use std::sync::{Arc, OnceLock};
 
@@ -27,10 +17,8 @@ use resvg::usvg::fontdb;
 /// Extra pixels of empty space around the drawn structure.
 const MARGIN_PX: f32 = 12.0;
 
-/// System fonts plus egui's own bundled proportional font, loaded once. The
-/// returned family name is egui's font (so the SVG labels rasterise with the
-/// same glyphs the widget shows); it falls back to `"sans-serif"` if the bundled
-/// font can't be extracted.
+/// System fonts plus egui's bundled proportional font, loaded once, and that
+/// font's family name (`"sans-serif"` if it cannot be loaded).
 fn egui_font() -> (Arc<fontdb::Database>, String) {
     static DB: OnceLock<(Arc<fontdb::Database>, String)> = OnceLock::new();
     DB.get_or_init(|| {
@@ -57,8 +45,7 @@ fn egui_font() -> (Arc<fontdb::Database>, String) {
     .clone()
 }
 
-/// Build the shared scene at `SCALE_FACTOR` px/unit (offset 0), plus the pixel
-/// bounding rect of everything in it (ring fills, bonds, labels, bare atoms).
+/// The scene at `SCALE_FACTOR` px/unit, and the pixel bounds of everything in it.
 fn build_scene(
     mol: &Molecule,
     style: &StyleConfig,
@@ -112,6 +99,14 @@ fn build_scene(
     )
 }
 
+fn svg_points<'a>(points: impl IntoIterator<Item = &'a egui::Pos2>) -> String {
+    points
+        .into_iter()
+        .map(|p| format!("{:.2},{:.2}", p.x, p.y))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn xml_escape(c: char) -> String {
     match c {
         '&' => "&amp;".into(),
@@ -123,15 +118,12 @@ fn xml_escape(c: char) -> String {
     }
 }
 
-/// Render the molecule to an SVG string from the shared scene: ring-fill
-/// polygons, then bond strokes / wedge fills, then white label masks, then each
-/// label glyph placed at egui's exact layout position.
+/// Back to front: ring fills, bonds, white label masks, label glyphs.
 fn molecule_to_svg(mol: &Molecule) -> String {
     let style = StyleConfig::default();
     let family = egui_font().1;
 
-    // Standalone egui font stack: the same layout egui does on-screen, so label
-    // geometry matches.
+    // The same text layout egui does on screen.
     let mut fonts = egui::epaint::text::Fonts::new(
         egui::epaint::text::TextOptions::default(),
         egui::FontDefinitions::default(),
@@ -148,14 +140,8 @@ fn molecule_to_svg(mol: &Molecule) -> String {
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w:.0}" height="{h:.0}" viewBox="0 0 {w:.0} {h:.0}"><g transform="translate({dx:.3},{dy:.3})">"#
     );
 
-    // Ring fills (backmost). Translucent RGBA → fill + fill-opacity.
     for poly in &scene.ring_fills {
-        let pts = poly
-            .points
-            .iter()
-            .map(|p| format!("{:.2},{:.2}", p.x, p.y))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let pts = svg_points(&poly.points);
         let [r, g, b, a] = poly.rgba;
         s.push_str(&format!(
             r#"<polygon points="{pts}" fill="rgb({r},{g},{b})" fill-opacity="{:.3}"/>"#,
@@ -163,7 +149,6 @@ fn molecule_to_svg(mol: &Molecule) -> String {
         ));
     }
 
-    // Bonds: stroked lines + filled (black) stereo wedges.
     for bond in &scene.bonds {
         for st in &bond.strokes {
             s.push_str(&format!(
@@ -172,16 +157,12 @@ fn molecule_to_svg(mol: &Molecule) -> String {
             ));
         }
         for fill in &bond.fills {
-            let pts = fill
-                .iter()
-                .map(|p| format!("{:.2},{:.2}", p.x, p.y))
-                .collect::<Vec<_>>()
-                .join(" ");
+            let pts = svg_points(fill);
             s.push_str(&format!(r#"<polygon points="{pts}" fill="black"/>"#));
         }
     }
 
-    // White masks behind labels (hide any crossing bonds), then the label glyphs.
+    // The masks hide bonds crossing the labels.
     for label in scene.labels.values() {
         let r = label.rect.expand(scene.label_bg_pad);
         s.push_str(&format!(
@@ -220,8 +201,7 @@ fn molecule_to_svg(mol: &Molecule) -> String {
     s
 }
 
-/// PNG bytes of the structure with a transparent background, or `None` when the
-/// molecule is empty or the render fails.
+/// PNG bytes with a transparent background; `None` if empty or the render fails.
 pub fn molecule_to_png(mol: &Molecule) -> Option<Vec<u8>> {
     if mol.atoms.is_empty() {
         return None;
@@ -253,8 +233,6 @@ mod tests {
     use super::*;
     use chembuider_rs::molecule::BondOrder;
 
-    /// The whole reason this module exists: the PNG path must run on the current
-    /// (non-Windows) host, not just on Windows via `chembuider_rs::molecule::image`.
     #[test]
     fn png_has_a_valid_signature() {
         let mut mol = Molecule::default();

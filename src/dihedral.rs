@@ -1,9 +1,5 @@
-//! Interactive dihedral rotation: pick an anchor atom, pick a bond, turn the
-//! wheel, and the side of the bond the anchor is *not* on rotates.
-//!
-//! The anchor is what makes the gesture unambiguous. A bond splits the molecule
-//! in two and either half could be the one that moves; naming an atom that must
-//! stay put picks the half.
+//! Interactive dihedral rotation: the side of the bond the anchor atom is *not*
+//! on rotates.
 
 use crate::geom3d::{self, Dof};
 use openbabel::Molecule;
@@ -21,31 +17,23 @@ impl Selection {
     pub fn is_armed(&self) -> bool {
         self.anchor.is_some() && self.bond.is_some()
     }
-
-    pub fn clear(&mut self) {
-        *self = Self::default();
-    }
 }
 
-/// A bond resolved into "which end holds still, which end swings", plus the
-/// atoms that swing with it.
+/// A bond oriented so the anchor's side stays fixed.
 #[derive(Debug)]
 pub struct Rotation {
     dof: Dof,
-    /// The two atoms flanking the bond that define the reported torsion angle,
-    /// on the fixed and moving sides respectively.
+    /// Neighbours of the fixed and moving ends that define the reported torsion.
     reference: Option<(u32, u32)>,
 }
 
-/// Why a bond cannot be rotated. Rendered to the user, so the variants are the
-/// distinctions worth telling apart.
+/// Why a bond cannot be rotated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject {
     NoSuchBond,
     /// Ring, multiple or terminal bond — `Bond::is_rotor()` said no.
     NotRotatable,
-    /// The anchor is in a different fragment, so the bond does not separate it
-    /// from anything.
+    /// The anchor is in a different fragment.
     AnchorNotAttached,
 }
 
@@ -61,10 +49,6 @@ impl Reject {
 
 impl Rotation {
     /// Resolve `bond` into a rotation that holds `anchor` still.
-    ///
-    /// `Molecule::find_children(b, c)` returns the atoms on `c`'s side. If the
-    /// anchor is over there, the two ends are swapped so the anchor's side is
-    /// the one that stays.
     pub fn resolve(mol: &Molecule, bond: u32, anchor: u32) -> Result<Self, Reject> {
         let Some(b) = mol.bond(bond) else {
             return Err(Reject::NoSuchBond);
@@ -74,9 +58,8 @@ impl Rotation {
         }
         let (mut begin, mut end) = (b.begin_atom_index(), b.end_atom_index());
 
-        // The anchor has to end up on the fixed side. Being the far endpoint
-        // itself counts: `end` sits on the axis and would not move, but the
-        // fragment hanging off it would, which is not what "anchor" means.
+        // `find_children(begin, end)` is `end`'s side. Being `end` itself also
+        // swaps: `end` would not move, but its fragment would.
         if anchor == end || mol.find_children(begin, end).contains(&anchor) {
             std::mem::swap(&mut begin, &mut end);
         } else if anchor != begin && !mol.find_children(end, begin).contains(&anchor) {
@@ -90,26 +73,18 @@ impl Rotation {
         })
     }
 
-    /// The `a`–`b`–`c`–`d` quadruple whose angle this rotation changes, for
-    /// reading the torsion back out of OpenBabel.
-    pub fn torsion_atoms(&self) -> Option<[u32; 4]> {
-        let (a, d) = self.reference?;
-        Some([a, self.dof.b, self.dof.c, d])
-    }
-
     /// The current torsion in degrees, or `None` for a bond with no substituent
     /// on one side to measure against.
     pub fn angle_degrees(&self, mol: &Molecule) -> Option<f64> {
-        let [a, b, c, d] = self.torsion_atoms()?;
-        Some(mol.torsion(a, b, c, d))
+        let (a, d) = self.reference?;
+        Some(mol.torsion(a, self.dof.b, self.dof.c, d))
     }
 
     pub fn moving_atoms(&self) -> &[u32] {
         &self.dof.moving
     }
 
-    /// Turn by `degrees` and hand back the new coordinates. The molecule is not
-    /// touched — the caller decides whether to commit.
+    /// `coords` turned by `degrees`; the molecule is not touched.
     pub fn rotated(&self, coords: &[[f64; 3]], degrees: f64) -> Vec<[f64; 3]> {
         let mut out = coords.to_vec();
         self.dof.apply(&mut out, degrees.to_radians());
@@ -117,9 +92,8 @@ impl Rotation {
     }
 }
 
-/// Pick a neighbour of each endpoint, away from the bond itself, to define the
-/// torsion angle. Heavy atoms win over hydrogens so the reported angle matches
-/// the one a chemist would quote.
+/// A neighbour of each endpoint, other than the other endpoint, preferring the
+/// heaviest so the angle matches the one a chemist would quote.
 fn reference_atoms(mol: &Molecule, b: u32, c: u32) -> Option<(u32, u32)> {
     let pick = |centre: u32, exclude: u32| -> Option<u32> {
         let atom = mol.atom(centre)?;
@@ -139,8 +113,7 @@ fn reference_atoms(mol: &Molecule, b: u32, c: u32) -> Option<(u32, u32)> {
     Some((pick(b, c)?, pick(c, b)?))
 }
 
-/// Commit `coords` to the molecule. Separate from `Rotation` because `ik.rs`
-/// writes back the same way.
+/// Write `coords` back to the molecule.
 pub fn commit(mol: &mut Molecule, coords: &[[f64; 3]]) -> Result<(), String> {
     if mol.set_coordinates(&geom3d::flatten(coords)) {
         Ok(())
@@ -160,9 +133,7 @@ mod tests {
         mol
     }
 
-    /// The central C–C bond of the butane above, found by scanning rather than
-    /// hard-coded: SMILES parsing order is not a promise, and `add_hydrogens`
-    /// inside `generate_3d` appends atoms whose indices are not either.
+    /// Found by scanning: atom and bond order after `generate_3d` is not fixed.
     fn central_bond(mol: &Molecule) -> u32 {
         mol.bonds()
             .find(|b| b.is_rotor())
@@ -170,11 +141,8 @@ mod tests {
             .expect("butane has a rotatable bond")
     }
 
-    /// The whole point of the anchor: whichever side the user named must come
-    /// out of the rotation bit-for-bit unmoved. A rotation applied about the
-    /// wrong end still changes the torsion by the right amount, so a test that
-    /// only checked the angle would pass on a molecule that had swung the wrong
-    /// half around the screen.
+    /// Turning the wrong half would still change the torsion correctly, so
+    /// the anchor's side is checked directly.
     #[test]
     fn anchor_side_does_not_move() {
         let _ob = crate::test_support::ob_guard();
@@ -202,9 +170,8 @@ mod tests {
         }
     }
 
-    /// A rotation of n degrees has to land n degrees away, measured by
-    /// OpenBabel rather than by our own arithmetic — that is what pins our
-    /// rotation to the same sign convention as `Molecule::torsion`.
+    /// Measured by OpenBabel, which pins the sign convention to
+    /// `Molecule::torsion`.
     #[test]
     fn rotating_changes_the_torsion_by_that_much() {
         let _ob = crate::test_support::ob_guard();
@@ -218,9 +185,7 @@ mod tests {
         commit(&mut mol, &coords).expect("commit");
         let after = rot.angle_degrees(&mol).expect("torsion");
 
-        // Signed, not just in magnitude: the panel's angle box works out how far
-        // to turn as `target - current`, so a rotation that moved the torsion
-        // the other way would drive it away from whatever the user typed.
+        // Signed: the angle box turns by `target - current`.
         let delta = (after - before + 540.0).rem_euclid(360.0) - 180.0;
         assert!(
             (delta - 60.0).abs() < 1e-6,
@@ -228,8 +193,6 @@ mod tests {
         );
     }
 
-    /// Rotating a ring bond would tear the ring open. `is_rotor()` is the guard,
-    /// and this pins that we actually consult it.
     #[test]
     fn ring_bonds_are_rejected() {
         let _ob = crate::test_support::ob_guard();
@@ -247,9 +210,6 @@ mod tests {
         );
     }
 
-    /// Bond lengths belong to the force field, not to this gesture. A rotation
-    /// that quietly stretched one would show up as an energy jump the user
-    /// could not explain.
     #[test]
     fn rotation_preserves_bond_lengths() {
         let _ob = crate::test_support::ob_guard();

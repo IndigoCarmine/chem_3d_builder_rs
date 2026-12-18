@@ -1,27 +1,19 @@
-//! Visual theme for the app — the light "studio ribbon" look from the refined
-//! `Chem 3D Builder.dc.html` design: warm neutrals, one compact toolbar, a blue
-//! primary action and a green energy read-out.
-//!
-//! The design specifies every colour in OKLCH, so we convert OKLCH → sRGB at
-//! startup (`oklch`) instead of eyeballing hex values, then apply them through
-//! egui's `Style`/`Visuals`. Accent-coloured elements (primary button, energy
-//! badge) are drawn by the small helpers here.
+//! The light theme of the `Chem 3D Builder.dc.html` design, whose colours are
+//! given in OKLCH and converted to sRGB here.
 
 use egui::{
-    Button, Color32, CornerRadius, FontId, Frame, Margin, Response, RichText, Stroke, TextStyle,
-    Ui, Vec2, vec2,
+    Button, Color32, CornerRadius, FontId, Frame, IntoAtoms, Margin, Response, RichText, Stroke,
+    TextStyle, Ui, vec2,
 };
 use std::sync::LazyLock;
 
 use crate::mm_session::{Badge, Outcome};
 
-/// Uniform height (px) for every toolbar control — buttons, combo boxes and the
-/// energy badge — so the single toolbar row lines up cleanly.
-pub const CTRL_H: f32 = 32.0;
+/// Height (px) of every toolbar control, so the row lines up.
+const CTRL_H: f32 = 32.0;
 
-/// Convert an OKLCH colour (as written in the design's CSS) to sRGB.
-/// `l` in 0..1, `c` chroma, `h` hue in degrees. Follows Björn Ottosson's
-/// OKLab → linear-sRGB matrices, then applies the sRGB transfer function.
+/// OKLCH (`l` in 0..1, hue in degrees) to sRGB, with Björn Ottosson's OKLab
+/// matrices.
 fn oklch(l: f32, c: f32, h_deg: f32) -> Color32 {
     let h = h_deg.to_radians();
     let a = c * h.cos();
@@ -51,7 +43,6 @@ fn to_srgb(c: f32) -> u8 {
     (s.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// The palette, computed once from the design's OKLCH values.
 pub struct Palette {
     pub panel: Color32,
     pub toolbar_bg: Color32,
@@ -114,9 +105,8 @@ pub static PAL: LazyLock<Palette> = LazyLock::new(|| Palette {
     mm_play: oklch(0.55, 0.16, 145.0),
 });
 
-/// Install the global egui style: light neutrals, rounded white controls,
-/// blue selection, and the design's type scale. Applied to every theme slot
-/// so the app always renders light regardless of the OS preference.
+/// Install the style into every theme slot, so the app stays light whatever the
+/// OS preference.
 pub fn install(ctx: &egui::Context) {
     let p = &*PAL;
     let cr = CornerRadius::same(8);
@@ -163,10 +153,8 @@ pub fn install(ctx: &egui::Context) {
 
         style.visuals = v;
 
-        // One uniform control height for the whole toolbar so buttons, combos
-        // and the energy badge all line up. `interact_size.y` is the floor that
-        // buttons/combos/selectable-labels snap to; keep `button_padding.y`
-        // small enough that it never exceeds this (otherwise heights diverge).
+        // `interact_size.y` is the height controls snap to; `button_padding.y`
+        // must stay small enough not to exceed it.
         style.spacing.item_spacing = vec2(7.0, 7.0);
         style.spacing.button_padding = vec2(12.0, 5.0);
         style.spacing.interact_size.y = CTRL_H;
@@ -188,20 +176,25 @@ pub fn group_label(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(10.5).strong().color(PAL.label));
 }
 
+/// A toolbar button at control height.
+pub fn toolbar_button<'a>(content: impl IntoAtoms<'a>) -> Button<'a> {
+    Button::new(content)
+        .corner_radius(CornerRadius::same(9))
+        .min_size(vec2(0.0, CTRL_H))
+}
+
 /// The primary blue call-to-action ("→ 3D 生成").
 pub fn accent_button(ui: &mut Ui, label: &str) -> Response {
     let p = &*PAL;
     ui.add(
-        Button::new(
+        toolbar_button(
             RichText::new(label)
                 .size(13.0)
                 .strong()
                 .color(Color32::WHITE),
         )
         .fill(p.accent)
-        .stroke(Stroke::new(1.0, p.accent_border))
-        .corner_radius(CornerRadius::same(9))
-        .min_size(vec2(0.0, CTRL_H)),
+        .stroke(Stroke::new(1.0, p.accent_border)),
     )
 }
 
@@ -217,17 +210,9 @@ pub fn danger_button(ui: &mut Ui, label: &str) -> Response {
     )
 }
 
-/// The right-aligned read-out badge. Priority: `error` (red) → `energy` (green
-/// `E value unit │ steps · outcome`) → muted `E 未計算`. The unit comes from the
-/// data: it varies by force field, so it cannot be a literal here.
-///
-/// The outcome is spelled out because an energy on its own cannot tell a
-/// minimized geometry from one that merely ran out of steps — showing the number
-/// without it is what made unconverged results look finished.
-///
-/// NOTE: must be placed inside a right-to-left toolbar cluster. `ui.horizontal`
-/// then inherits that direction (which keeps the frame content-sized rather
-/// than stretched), so the pieces are added in reverse to read left-to-right.
+/// The read-out: `error` in red, else `E value unit │ steps · outcome`, else
+/// `E 未計算`. Must sit in a right-to-left layout (which keeps the frame
+/// content-sized), so the pieces are added in reverse.
 pub fn energy_badge(ui: &mut Ui, energy: Option<Badge>, error: Option<&str>) {
     let p = &*PAL;
     let (bg, border) = if error.is_some() {
@@ -239,9 +224,7 @@ pub fn energy_badge(ui: &mut Ui, energy: Option<Badge>, error: Option<&str>) {
         .fill(bg)
         .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(9))
-        // Vertical margin 0: the inner row already snaps to `CTRL_H`
-        // (interact_size), so the badge ends up exactly control-height and
-        // lines up with the buttons/combos. Text is centred within that row.
+        // No vertical margin: the inner row already has control height.
         .inner_margin(Margin::symmetric(13, 0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -260,8 +243,7 @@ pub fn energy_badge(ui: &mut Ui, energy: Option<Badge>, error: Option<&str>) {
                     // reversed → "E {value} {unit} │ {steps} steps · {outcome}"
                     if let Some(note) = outcome_note(outcome) {
                         let color = match outcome {
-                            // Not a failure, but the geometry is not minimized —
-                            // it must not read like an ordinary finished result.
+                            // Not minimized, so it must not look finished.
                             Outcome::StepLimit | Outcome::Cancelled => p.danger_text,
                             Outcome::Converged | Outcome::Running => p.energy_steps,
                         };
@@ -302,8 +284,7 @@ pub fn energy_badge(ui: &mut Ui, energy: Option<Badge>, error: Option<&str>) {
         });
 }
 
-/// The badge's trailing note for how a run ended. `None` mid-run: the step count
-/// is already climbing, which says "working" without extra words.
+/// `None` mid-run: the climbing step count already says "working".
 fn outcome_note(outcome: Outcome) -> Option<&'static str> {
     match outcome {
         Outcome::Running => None,
@@ -316,9 +297,4 @@ fn outcome_note(outcome: Outcome) -> Option<&'static str> {
 /// A thin vertical divider matching the toolbar group separators.
 pub fn divider(ui: &mut Ui) -> Response {
     ui.add(egui::Separator::default().vertical().spacing(14.0))
-}
-
-/// Convenience for a height-only min-size `Vec2`.
-pub fn h(height: f32) -> Vec2 {
-    vec2(0.0, height)
 }

@@ -1,29 +1,23 @@
-//! Geometry and graph primitives shared by the two 3D editing features:
-//! interactive dihedral rotation (`dihedral.rs`) and the distance solver
-//! (`ik.rs`).
-//!
-//! Coordinates live here as a plain `Vec<[f64; 3]>` rather than inside the
-//! OpenBabel molecule. Every entry point of `openbabel_rs` takes a
-//! process-global lock, so a solver that rotated through `Molecule::set_torsion`
-//! would take that lock once per degree of freedom per sweep. Reading the
-//! coordinates once, doing the arithmetic here, and writing back once keeps the
-//! lock out of the inner loop.
+//! Geometry and graph primitives for `dihedral.rs` and `ik.rs`. They work on a
+//! plain coordinate array so OpenBabel's global lock stays out of inner loops.
 
 use openbabel::Molecule;
 
-/// Atom pairs closer than this fraction of the sum of their van der Waals radii
-/// count as clashing. 0.75 is the usual "too close to be a real contact"
-/// threshold — hydrogen bonds sit around 0.8, so a lower value would flag them.
+/// Pairs closer than this fraction of their summed van der Waals radii clash.
+/// Hydrogen bonds sit around 0.8, so a higher value would flag them.
 const CLASH_FACTOR: f64 = 0.75;
 
-/// How far out of plane an atom has to sit, in Å, for a structure to count as
-/// three-dimensional. Well under a bond length, and well over the rounding in a
-/// file that stores coordinates to three decimals.
+/// Out-of-plane distance, in Å, above which a structure counts as 3D: well over
+/// the rounding of a file with three decimals.
 const PLANAR_TOLERANCE: f64 = 0.01;
 
-/// Subtract two points.
 pub fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// `a − s·b`.
+pub fn sub_scaled(a: [f64; 3], b: [f64; 3], s: f64) -> [f64; 3] {
+    [a[0] - s * b[0], a[1] - s * b[1], a[2] - s * b[2]]
 }
 
 pub fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -38,7 +32,7 @@ pub fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-pub fn norm(a: [f64; 3]) -> f64 {
+fn norm(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 
@@ -46,13 +40,8 @@ pub fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     norm(sub(a, b))
 }
 
-/// Unit vector, or `None` for a vector that has no direction — too short to
-/// have one, which is what a "bond" between two atoms at the same position
-/// would give, or not a number at all.
-///
-/// The NaN case is spelled out rather than left to `n < 1e-12`, which is *false*
-/// for NaN: that spelling hands back `Some([NaN; 3])`, and the NaN then gets
-/// rotated into the molecule and written back by `dihedral::commit`.
+/// Unit vector, or `None` for a zero-length or non-finite one. (`n < 1e-12`
+/// alone is false for NaN.)
 pub fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
     let n = norm(a);
     if !n.is_finite() || n < 1e-12 {
@@ -63,7 +52,7 @@ pub fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
 
 /// Rotate `moving` about the axis through `origin` along `axis_unit` (which must
 /// be normalized) by `radians`, in place. Rodrigues' rotation formula.
-pub fn rotate_about_axis(
+fn rotate_about_axis(
     coords: &mut [[f64; 3]],
     moving: &[u32],
     origin: [f64; 3],
@@ -75,12 +64,8 @@ pub fn rotate_about_axis(
         let p = coords[i as usize];
         let v = sub(p, origin);
         let par = dot(v, axis_unit);
-        // v = v_parallel + v_perp; only v_perp turns.
-        let perp = [
-            v[0] - par * axis_unit[0],
-            v[1] - par * axis_unit[1],
-            v[2] - par * axis_unit[2],
-        ];
+        // Only the part of v perpendicular to the axis turns.
+        let perp = sub_scaled(v, axis_unit, par);
         let tang = cross(axis_unit, perp);
         coords[i as usize] = [
             origin[0] + par * axis_unit[0] + c * perp[0] + s * tang[0],
@@ -90,10 +75,7 @@ pub fn rotate_about_axis(
     }
 }
 
-/// Neighbour lists, built from the bond table in one pass.
-///
-/// `Atom::neighbors()` would answer the same question, but through the FFI once
-/// per atom; the traversals here run over the whole molecule repeatedly.
+/// Neighbour lists, built from the bond table in one FFI pass.
 pub fn adjacency(mol: &Molecule) -> Vec<Vec<u32>> {
     let n = mol.num_atoms() as usize;
     let mut adj = vec![Vec::new(); n];
@@ -107,8 +89,8 @@ pub fn adjacency(mol: &Molecule) -> Vec<Vec<u32>> {
     adj
 }
 
-/// Shortest path from `a` to `b` inclusive of both, or `None` when they are in
-/// different fragments. BFS, so the path is the fewest-bonds one.
+/// Fewest-bonds path from `a` to `b`, both included, or `None` when they are in
+/// different fragments.
 pub fn shortest_path(adj: &[Vec<u32>], a: u32, b: u32) -> Option<Vec<u32>> {
     if a as usize >= adj.len() || b as usize >= adj.len() {
         return None;
@@ -143,11 +125,8 @@ pub fn shortest_path(adj: &[Vec<u32>], a: u32, b: u32) -> Option<Vec<u32>> {
     None
 }
 
-/// One rotatable degree of freedom: turning `moving` about the `b`–`c` axis.
-///
-/// `moving` is `Molecule::find_children(b, c)` — the atoms reachable from `c`
-/// without going back through `b`, excluding both endpoints. `c` itself sits on
-/// the axis, so leaving it out changes nothing.
+/// One rotatable degree of freedom: turning `moving` (`c`'s side, endpoints
+/// excluded) about the `b`–`c` axis.
 #[derive(Clone, Debug)]
 pub struct Dof {
     pub b: u32,
@@ -156,11 +135,7 @@ pub struct Dof {
 }
 
 impl Dof {
-    /// The degree of freedom for the `b`–`c` bond, or `None` when the two are
-    /// not separable — a ring bond leaves every atom reachable both ways, so
-    /// `find_children` comes back with the whole rest of the molecule and
-    /// "rotating" it would tear the ring apart. `Bond::is_rotor()` is the
-    /// caller's guard for that; this is the belt-and-braces one.
+    /// `None` when `b` and `c` are not separable, i.e. a ring bond.
     pub fn new(mol: &Molecule, b: u32, c: u32) -> Option<Self> {
         let moving = mol.find_children(b, c);
         if moving.contains(&b) {
@@ -169,7 +144,6 @@ impl Dof {
         Some(Self { b, c, moving })
     }
 
-    /// Apply `radians` of rotation to `coords`.
     pub fn apply(&self, coords: &mut [[f64; 3]], radians: f64) {
         let Some(axis) = unit(sub(coords[self.c as usize], coords[self.b as usize])) else {
             return;
@@ -178,8 +152,7 @@ impl Dof {
     }
 }
 
-/// A pair of atoms that ended up closer than their van der Waals radii allow,
-/// with the distance in Å.
+/// Two atoms closer than their van der Waals radii allow; `distance` in Å.
 #[derive(Clone, Copy, Debug)]
 pub struct Clash {
     pub a: u32,
@@ -187,23 +160,18 @@ pub struct Clash {
     pub distance: f64,
 }
 
-/// Non-bonded atom pairs that overlap, worst first.
-///
-/// Only 1-2 and 1-3 neighbours are excluded. Those two distances are fixed by
-/// bond lengths and angles, which no rotation here changes, so reporting them
-/// would be noise the user cannot act on. 1-4 pairs are deliberately kept:
-/// their separation *is* the torsion angle, so they are the first thing a
-/// dihedral rotation can drive into itself.
+/// Overlapping atom pairs, worst first. 1-2 and 1-3 pairs are skipped (no
+/// rotation changes them); 1-4 pairs are kept, as torsions move them.
 pub fn clashes(mol: &Molecule, coords: &[[f64; 3]]) -> Vec<Clash> {
     let n = coords.len();
-    let radii: Vec<f64> = mol
-        .atoms()
-        .map(|a| openbabel::elements::vdw_radius(a.atomic_number()))
-        .collect();
-    if radii.len() != n {
+    let atoms: Vec<_> = mol.atoms().collect();
+    if atoms.len() != n {
         return Vec::new();
     }
-    let atoms: Vec<_> = mol.atoms().collect();
+    let radii: Vec<f64> = atoms
+        .iter()
+        .map(|a| openbabel::elements::vdw_radius(a.atomic_number()))
+        .collect();
 
     let mut out = Vec::new();
     for i in 0..n {
@@ -228,17 +196,8 @@ pub fn clashes(mol: &Molecule, coords: &[[f64; 3]]) -> Vec<Clash> {
     out
 }
 
-/// Whether every atom lies in one plane, to within `PLANAR_TOLERANCE`.
-///
-/// A structure file can declare three dimensions and still hold a flat drawing:
-/// the Mol2 and SDF readers set the dimension from the format, not from the
-/// numbers, so a 2D sketch saved as Mol2 arrives with `has_3d()` true and every
-/// z at zero. Nothing downstream survives that — the force field sees atoms on
-/// top of each other, and a dihedral has no geometry to turn — so the caller
-/// needs to know before adopting it.
-///
-/// The test is exact rather than a z-only check, because a flat structure can
-/// lie in any plane, not just the xy one.
+/// Whether every atom lies in one plane (any plane, not just xy), to within
+/// `PLANAR_TOLERANCE`. A 2D sketch saved as Mol2 or SDF still claims `has_3d()`.
 pub fn is_planar(coords: &[[f64; 3]]) -> bool {
     if coords.len() < 4 {
         return true; // three points always share a plane
@@ -248,9 +207,7 @@ pub fn is_planar(coords: &[[f64; 3]]) -> bool {
         [acc[0] + p[0] / n, acc[1] + p[1] / n, acc[2] + p[2] / n]
     });
 
-    // Two spanning directions: the atom farthest from the centre, then the one
-    // with the largest component perpendicular to it. Their cross product is the
-    // plane's normal if there is a plane at all.
+    // Normal: the farthest offset crossed with the one most perpendicular to it.
     let offsets: Vec<[f64; 3]> = coords.iter().map(|p| sub(*p, centre)).collect();
     let Some(first) = offsets
         .iter()
@@ -289,10 +246,6 @@ pub fn flatten(coords: &[[f64; 3]]) -> Vec<f64> {
 mod tests {
     use super::*;
 
-    /// `unit()` is the gate every rotation goes through, so a NaN it lets past
-    /// ends up written into the molecule by `dihedral::commit`. The natural
-    /// `n < 1e-12` spelling passes NaN straight through, which is why this is
-    /// pinned rather than left to the reader.
     #[test]
     fn a_direction_that_is_not_a_number_has_no_unit_vector() {
         assert_eq!(unit([f64::NAN, 0.0, 0.0]), None);
@@ -301,9 +254,7 @@ mod tests {
         assert!(unit([3.0, 0.0, 4.0]).is_some());
     }
 
-    /// A quarter turn about z sends +x to +y. Checking the rotation against a
-    /// hand-computable case is what keeps the sign convention honest; every
-    /// other test here compares a result against another result.
+    /// Pins the sign convention against a hand-computable case.
     #[test]
     fn quarter_turn_about_z() {
         let mut coords = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
@@ -322,10 +273,6 @@ mod tests {
         assert_eq!(coords[0], [0.0, 0.0, 0.0], "an atom not in the set moved");
     }
 
-    /// The case this exists for: a 2D sketch saved as Mol2 comes back with the
-    /// dimension declared as 3 and every z at zero. Importing that as a
-    /// conformation gives overlapping atoms and an energy in the hundreds of
-    /// millions, so the importer tests the coordinates instead of the claim.
     #[test]
     fn a_flat_structure_is_recognised() {
         let flat = [
@@ -337,14 +284,10 @@ mod tests {
         ];
         assert!(is_planar(&flat));
 
-        // The same points in a tilted plane: still flat, and a z-only check
-        // would miss it.
         let tilted: Vec<[f64; 3]> = flat.iter().map(|p| [p[0], p[1], p[0] * 0.5]).collect();
         assert!(is_planar(&tilted), "a tilted plane is still a plane");
     }
 
-    /// A real conformation must not be mistaken for a drawing, or every import
-    /// would be silently rebuilt and the user's geometry thrown away.
     #[test]
     fn a_real_conformation_is_not_planar() {
         let _ob = crate::test_support::ob_guard();
@@ -353,9 +296,6 @@ mod tests {
         assert!(!is_planar(&crate::bridge::coordinates(&mol)));
     }
 
-    /// `find_children` gives one side of a bond; the path between two atoms is
-    /// what picks which bonds to turn. Both underpin the solver, so a chain of
-    /// known length is worth pinning.
     #[test]
     fn shortest_path_follows_the_chain() {
         let _ob = crate::test_support::ob_guard();
