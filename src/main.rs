@@ -109,7 +109,6 @@ struct App {
     render_state: Option<egui_wgpu::RenderState>,
     ff_kind: FfKind,
     mm: MmState,
-    steps_per_frame: usize,
     /// Selection and controls for editing the 3D structure directly.
     edit: Edit3d,
     /// Last conversion error, surfaced in the energy badge (the refined design
@@ -146,7 +145,6 @@ impl App {
             render_state: cc.wgpu_render_state.clone(),
             ff_kind: FfKind::default(),
             mm: MmState::Empty,
-            steps_per_frame: 8,
             edit: Edit3d::new(),
             error: None,
             logged_error: None,
@@ -725,8 +723,7 @@ impl App {
                         Some(message) => self.error = Some(message.to_string()),
                         None => {
                             self.error = None;
-                            self.mm
-                                .start(self.ff_kind, self.steps_per_frame, constraints, &ctx);
+                            self.mm.start(self.ff_kind, constraints, &ctx);
                         }
                     }
                 }

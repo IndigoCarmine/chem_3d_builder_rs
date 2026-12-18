@@ -42,6 +42,9 @@ const MAX_TOTAL_STEPS: u32 = 20_000;
 /// Energy-convergence threshold handed to OpenBabel, in the force field's unit.
 const ENERGY_CONVERGENCE: f64 = 1e-6;
 
+/// A frame is recorded for playback every this many steps.
+const STEPS_PER_FRAME: u32 = 8;
+
 /// How a run ended, for the read-out badge.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Outcome {
@@ -155,7 +158,6 @@ pub enum PollOutcome {
 fn run_minimize(
     mut mol: Molecule,
     ff: FfKind,
-    steps_per_frame: u32,
     constraints: &[Constraint],
     cancel: &AtomicBool,
     mut on_chunk: impl FnMut(Vec<OptStep>),
@@ -179,7 +181,7 @@ fn run_minimize(
             // OpenBabel 3.2.1.
             .max_steps(SEGMENT_STEPS.min(MAX_TOTAL_STEPS - total))
             .energy_convergence(ENERGY_CONVERGENCE)
-            .steps_per_frame(steps_per_frame);
+            .steps_per_frame(STEPS_PER_FRAME);
 
         let run = mol.minimize(&cfg);
         let stop = run.stop_reason();
@@ -275,13 +277,7 @@ impl MmState {
     /// `constraints` is plain data on purpose: `openbabel::Constraints` is a cxx
     /// opaque type and `!Send`, so what crosses to the worker is the
     /// description, and the worker builds OpenBabel's own set on its side.
-    pub fn start(
-        &mut self,
-        ff: FfKind,
-        steps_per_frame: usize,
-        constraints: Vec<Constraint>,
-        ctx: &egui::Context,
-    ) {
+    pub fn start(&mut self, ff: FfKind, constraints: Vec<Constraint>, ctx: &egui::Context) {
         let (mol, badge) = match std::mem::replace(self, MmState::Empty) {
             MmState::Idle { mol, badge } => (mol, badge),
             other => {
@@ -292,7 +288,6 @@ impl MmState {
 
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        let spf = steps_per_frame.max(1) as u32;
         let base = badge.map(|b| b.steps).unwrap_or(0);
         let worker_cancel = Arc::clone(&cancel);
         let worker_ctx = ctx.clone();
@@ -300,7 +295,7 @@ impl MmState {
             let chunk_tx = tx.clone();
             let chunk_ctx = worker_ctx.clone();
             let (mol, outcome, produced_any) =
-                run_minimize(mol, ff, spf, &constraints, &worker_cancel, move |frames| {
+                run_minimize(mol, ff, &constraints, &worker_cancel, move |frames| {
                     // Err only if the UI dropped the receiver, which is harmless.
                     let _ = chunk_tx.send(WorkerMsg::Chunk(frames));
                     // Wake the UI so it animates during the run, not after it.
@@ -502,11 +497,11 @@ mod tests {
     }
 
     /// Collect a whole run synchronously, the way the worker thread would.
-    fn drive(mol: Molecule, ff: FfKind, spf: u32) -> (Vec<OptStep>, Outcome, bool) {
+    fn drive(mol: Molecule, ff: FfKind) -> (Vec<OptStep>, Outcome, bool) {
         let cancel = AtomicBool::new(false);
         let mut frames = Vec::new();
         let (_mol, outcome, produced) =
-            run_minimize(mol, ff, spf, &[], &cancel, |chunk| frames.extend(chunk));
+            run_minimize(mol, ff, &[], &cancel, |chunk| frames.extend(chunk));
         (frames, outcome, produced)
     }
 
@@ -525,7 +520,7 @@ mod tests {
         const TARGET: f64 = 2.2;
         let cancel = AtomicBool::new(false);
 
-        let (free, _, _) = run_minimize(ethanol(), FfKind::Uff, 8, &[], &cancel, |_| {});
+        let (free, _, _) = run_minimize(ethanol(), FfKind::Uff, &[], &cancel, |_| {});
         let free_cc = free.distance(0, 1);
         assert!(
             (free_cc - TARGET).abs() > 0.3,
@@ -537,7 +532,7 @@ mod tests {
             b: 1,
             length: TARGET,
         }];
-        let (held, _, _) = run_minimize(ethanol(), FfKind::Uff, 8, &restrained, &cancel, |_| {});
+        let (held, _, _) = run_minimize(ethanol(), FfKind::Uff, &restrained, &cancel, |_| {});
         let held_cc = held.distance(0, 1);
         assert!(
             (held_cc - TARGET).abs() < 0.2,
@@ -558,10 +553,9 @@ mod tests {
             length: 1.5,
         }];
         let mut frames = Vec::new();
-        let (mol, outcome, produced) =
-            run_minimize(ethanol(), FfKind::Uff, 8, &stale, &cancel, |c| {
-                frames.extend(c)
-            });
+        let (mol, outcome, produced) = run_minimize(ethanol(), FfKind::Uff, &stale, &cancel, |c| {
+            frames.extend(c)
+        });
         assert!(produced, "the run should still produce frames");
         assert!(
             matches!(outcome, Outcome::Converged | Outcome::StepLimit),
@@ -579,7 +573,7 @@ mod tests {
         let _ob = crate::test_support::ob_guard();
         let mol = ethanol();
         let e0 = mol.energy(FfKind::Uff.ob_id()).expect("initial energy");
-        let (frames, _outcome, produced) = drive(mol, FfKind::Uff, 8);
+        let (frames, _outcome, produced) = drive(mol, FfKind::Uff);
         assert!(produced, "expected some minimization frames");
         let last = frames.last().unwrap();
         assert!(
@@ -607,7 +601,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut segments = 1usize;
         let mut last = 0u32;
-        let (_mol, outcome, _) = run_minimize(mol, FfKind::Uff, 8, &[], &cancel, |chunk| {
+        let (_mol, outcome, _) = run_minimize(mol, FfKind::Uff, &[], &cancel, |chunk| {
             for f in chunk {
                 if f.step <= last {
                     segments += 1;
@@ -632,9 +626,7 @@ mod tests {
         let cancel = AtomicBool::new(true);
         let mut frames = Vec::new();
         let (_mol, outcome, produced) =
-            run_minimize(ethanol(), FfKind::Uff, 8, &[], &cancel, |c| {
-                frames.extend(c)
-            });
+            run_minimize(ethanol(), FfKind::Uff, &[], &cancel, |c| frames.extend(c));
         assert_eq!(outcome, Outcome::Cancelled);
         assert!(!produced && frames.is_empty(), "cancelled run did work");
     }
