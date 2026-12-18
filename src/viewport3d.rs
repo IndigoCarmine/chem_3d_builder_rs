@@ -275,12 +275,6 @@ impl Viewport3d {
     }
 }
 
-impl Default for Viewport3d {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// This frame's unsmoothed wheel travel, in lines.
 ///
 /// A mouse reports whole lines, one per notch, which is the unit a stepped
