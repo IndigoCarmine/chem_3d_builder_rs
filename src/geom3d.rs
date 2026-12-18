@@ -164,14 +164,14 @@ pub struct Clash {
 /// rotation changes them); 1-4 pairs are kept, as torsions move them.
 pub fn clashes(mol: &Molecule, coords: &[[f64; 3]]) -> Vec<Clash> {
     let n = coords.len();
-    let radii: Vec<f64> = mol
-        .atoms()
-        .map(|a| openbabel::elements::vdw_radius(a.atomic_number()))
-        .collect();
-    if radii.len() != n {
+    let atoms: Vec<_> = mol.atoms().collect();
+    if atoms.len() != n {
         return Vec::new();
     }
-    let atoms: Vec<_> = mol.atoms().collect();
+    let radii: Vec<f64> = atoms
+        .iter()
+        .map(|a| openbabel::elements::vdw_radius(a.atomic_number()))
+        .collect();
 
     let mut out = Vec::new();
     for i in 0..n {
