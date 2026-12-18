@@ -13,9 +13,9 @@ use moleucle_3dview_rs::{AtomGroup, AtomGroupState, AtomPairState};
 const MAX_PICKED: usize = 4;
 
 /// Degrees per wheel notch: plain, Shift, Ctrl.
-pub const STEP_DEGREES: f64 = 5.0;
-pub const STEP_FINE_DEGREES: f64 = 1.0;
-pub const STEP_COARSE_DEGREES: f64 = 15.0;
+const STEP_DEGREES: f64 = 5.0;
+const STEP_FINE_DEGREES: f64 = 1.0;
+const STEP_COARSE_DEGREES: f64 = 15.0;
 
 const UNDO_DEPTH: usize = 20;
 
@@ -37,7 +37,7 @@ pub enum Action {
 
 /// The selected goal, kept apart from [`Goal`] so the typed distance survives.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum GoalKind {
+enum GoalKind {
     #[default]
     Distance,
     Far,
@@ -65,7 +65,7 @@ pub struct Edit3d {
     /// Atoms a turn of the wheel would move, resolved by `main.rs`.
     moving: Vec<u32>,
     /// Atoms picked in the viewport, oldest first; clicking toggles.
-    pub picked: Vec<u32>,
+    picked: Vec<u32>,
     /// Restraints for the next minimization.
     pub constraints: Vec<Constraint>,
     pub constraint_kind: Kind,
@@ -74,8 +74,8 @@ pub struct Edit3d {
     /// selection, not per frame, keeps the box typeable (`DragValue` in text
     /// mode does not report focus).
     constraint_seeded_for: Option<(Kind, Vec<u32>)>,
-    pub goal_kind: GoalKind,
-    pub target_distance: f64,
+    goal_kind: GoalKind,
+    target_distance: f64,
     /// Result of the last solve.
     pub report: Option<String>,
     /// Geometry before each edit, newest last.
@@ -190,7 +190,7 @@ impl Edit3d {
         self.undo.clear();
     }
 
-    pub fn goal(&self) -> Goal {
+    fn goal(&self) -> Goal {
         match self.goal_kind {
             GoalKind::Distance => Goal::Distance(self.target_distance),
             GoalKind::Far => Goal::AsFarAsPossible,

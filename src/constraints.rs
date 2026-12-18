@@ -27,7 +27,7 @@ pub enum Constraint {
 /// Stiffness for the whole set. Torsion restraints are shallow cosine wells and
 /// need this much (butane's dihedral ignores 50 000, OpenBabel's default);
 /// distances and angles still hold at it.
-pub const FORCE_FACTOR: f64 = 1.0e8;
+const FORCE_FACTOR: f64 = 1.0e8;
 
 impl Constraint {
     pub fn kind(&self) -> Kind {

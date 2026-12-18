@@ -32,7 +32,7 @@ pub fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-pub fn norm(a: [f64; 3]) -> f64 {
+fn norm(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 
@@ -52,7 +52,7 @@ pub fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
 
 /// Rotate `moving` about the axis through `origin` along `axis_unit` (which must
 /// be normalized) by `radians`, in place. Rodrigues' rotation formula.
-pub fn rotate_about_axis(
+fn rotate_about_axis(
     coords: &mut [[f64; 3]],
     moving: &[u32],
     origin: [f64; 3],
