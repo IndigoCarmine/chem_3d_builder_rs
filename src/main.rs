@@ -70,7 +70,7 @@ const READ_FORMATS: &[(&str, &[&str])] = &[
 /// the user chose, never which filter was active, so the extension cannot tell
 /// them apart — the choice has to be made before the dialog opens, which is why
 /// the toolbar's 画像 button is a menu.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum ImageKind {
     /// The 3D viewport exactly as it is on screen.
     View3d,
@@ -80,27 +80,26 @@ enum ImageKind {
     Structure2dSvg,
 }
 
-const IMAGE_FORMATS: &[(ImageKind, &str, &str)] = &[
-    (ImageKind::View3d, "3D ビュー (PNG)", "png"),
-    (ImageKind::Structure2dPng, "2D 構造式 (PNG)", "png"),
-    (ImageKind::Structure2dSvg, "2D 構造式 (SVG)", "svg"),
-];
-
 impl ImageKind {
+    const ALL: [ImageKind; 3] = [
+        ImageKind::View3d,
+        ImageKind::Structure2dPng,
+        ImageKind::Structure2dSvg,
+    ];
+
     fn label(self) -> &'static str {
-        IMAGE_FORMATS
-            .iter()
-            .find(|(kind, ..)| *kind == self)
-            .map(|(_, label, _)| *label)
-            .unwrap_or("画像")
+        match self {
+            ImageKind::View3d => "3D ビュー (PNG)",
+            ImageKind::Structure2dPng => "2D 構造式 (PNG)",
+            ImageKind::Structure2dSvg => "2D 構造式 (SVG)",
+        }
     }
 
     fn extension(self) -> &'static str {
-        IMAGE_FORMATS
-            .iter()
-            .find(|(kind, ..)| *kind == self)
-            .map(|(.., ext)| *ext)
-            .unwrap_or("png")
+        match self {
+            ImageKind::View3d | ImageKind::Structure2dPng => "png",
+            ImageKind::Structure2dSvg => "svg",
+        }
     }
 }
 
@@ -761,9 +760,9 @@ impl App {
                 // No dropdown arrow in the label: the CJK fallback fonts this app
                 // loads have no glyph for one, so it renders as a tofu box.
                 ui.menu_button(RichText::new("🖼 画像").size(13.0), |ui| {
-                    for (kind, label, _) in IMAGE_FORMATS {
-                        if ui.button(*label).clicked() {
-                            image_kind = Some(*kind);
+                    for kind in ImageKind::ALL {
+                        if ui.button(kind.label()).clicked() {
+                            image_kind = Some(kind);
                             ui.close();
                         }
                     }
