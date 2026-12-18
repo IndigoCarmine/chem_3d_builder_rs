@@ -103,6 +103,23 @@ impl ImageKind {
     }
 }
 
+/// Japanese fonts to try, in order of preference.
+#[cfg(target_os = "windows")]
+const JAPANESE_FONTS: &[&str] = &[
+    "C:\\Windows\\Fonts\\YuGothM.ttc",
+    "C:\\Windows\\Fonts\\meiryo.ttc",
+    "C:\\Windows\\Fonts\\msgothic.ttc",
+];
+#[cfg(target_os = "macos")]
+const JAPANESE_FONTS: &[&str] = &["/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"];
+#[cfg(target_os = "linux")]
+const JAPANESE_FONTS: &[&str] = &[
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+];
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+const JAPANESE_FONTS: &[&str] = &[];
+
 struct App {
     editor: ChemStructEditor,
     viewport: Viewport3d,
@@ -180,56 +197,17 @@ impl App {
         }
     }
 
-    /// Load a system Japanese font into egui (default fonts lack CJK glyphs).
-    /// Mirrors the approach in the sibling `Shiratama-rs` repo.
+    /// Add a system Japanese font as a fallback (egui's fonts lack CJK glyphs).
     fn setup_fonts(ctx: &egui::Context) {
         let mut fonts = egui::FontDefinitions::default();
-        let mut loaded = false;
-
-        #[cfg(target_os = "windows")]
-        for path in [
-            "C:\\Windows\\Fonts\\YuGothM.ttc",
-            "C:\\Windows\\Fonts\\meiryo.ttc",
-            "C:\\Windows\\Fonts\\msgothic.ttc",
-        ] {
-            if let Ok(bytes) = std::fs::read(path) {
-                fonts.font_data.insert(
-                    "japanese".to_owned(),
-                    std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-                );
-                loaded = true;
-                break;
-            }
-        }
-
-        #[cfg(target_os = "macos")]
-        if let Ok(bytes) = std::fs::read("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc")
+        if let Some(bytes) = JAPANESE_FONTS
+            .iter()
+            .find_map(|path| std::fs::read(path).ok())
         {
             fonts.font_data.insert(
                 "japanese".to_owned(),
                 std::sync::Arc::new(egui::FontData::from_owned(bytes)),
             );
-            loaded = true;
-        }
-
-        #[cfg(target_os = "linux")]
-        for path in [
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        ] {
-            if let Ok(bytes) = std::fs::read(path) {
-                fonts.font_data.insert(
-                    "japanese".to_owned(),
-                    std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-                );
-                loaded = true;
-                break;
-            }
-        }
-
-        if loaded {
-            // Append as a fallback so Latin keeps the default font and CJK glyphs
-            // resolve through the Japanese font.
             for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
                 fonts
                     .families
@@ -238,7 +216,6 @@ impl App {
                     .push("japanese".to_owned());
             }
         }
-
         ctx.set_fonts(fonts);
     }
 
