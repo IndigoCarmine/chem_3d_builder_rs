@@ -17,10 +17,6 @@ impl Selection {
     pub fn is_armed(&self) -> bool {
         self.anchor.is_some() && self.bond.is_some()
     }
-
-    pub fn clear(&mut self) {
-        *self = Self::default();
-    }
 }
 
 /// A bond oriented so the anchor's side stays fixed.

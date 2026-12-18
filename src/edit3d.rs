@@ -140,13 +140,15 @@ impl Edit3d {
                 self.report = None;
             }
             Hit::Bond(i) => self.selection.bond = Some(i as u32),
-            Hit::Nothing => {
-                self.selection.bond = None;
-                self.bond_atoms = None;
-                self.moving.clear();
-                self.picked.clear();
-            }
+            Hit::Nothing => self.clear_bond_and_picks(),
         }
+    }
+
+    fn clear_bond_and_picks(&mut self) {
+        self.selection.bond = None;
+        self.bond_atoms = None;
+        self.moving.clear();
+        self.picked.clear();
     }
 
     /// A right click: an atom becomes the anchor, empty space clears it.
@@ -301,10 +303,8 @@ fn selection_section(ui: &mut egui::Ui, edit: &mut Edit3d, label_of: &dyn Fn(u32
         (!edit.picked.is_empty()).then(|| join_labels(&edit.picked, label_of, " , ")),
     );
     if ui.button("選択を解除").clicked() {
-        edit.selection.clear();
-        edit.bond_atoms = None;
-        edit.moving.clear();
-        edit.picked.clear();
+        edit.selection.anchor = None;
+        edit.clear_bond_and_picks();
         edit.report = None;
     }
 }
