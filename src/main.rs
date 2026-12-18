@@ -701,18 +701,14 @@ impl App {
             // longer than the old fixed budget did — the button stays live and
             // stops it at the next segment boundary.
             let mm_button = if running {
-                egui::Button::new(RichText::new("■ 停止").size(13.0).color(PAL.danger_text))
+                theme::toolbar_button(RichText::new("■ 停止").size(13.0).color(PAL.danger_text))
                     .fill(PAL.danger_bg)
                     .stroke(egui::Stroke::new(1.0, PAL.danger_border))
-                    .corner_radius(egui::CornerRadius::same(9))
-                    .min_size(theme::h(theme::CTRL_H))
             } else {
-                egui::Button::new((
+                theme::toolbar_button((
                     RichText::new("▶").size(10.0).color(PAL.mm_play),
                     RichText::new(" MM 最小化").size(13.0).color(PAL.text),
                 ))
-                .corner_radius(egui::CornerRadius::same(9))
-                .min_size(theme::h(theme::CTRL_H))
             };
             // `has_mol` is false while running (the worker owns the molecule), so
             // the stop button has to be enabled on its own terms.
@@ -739,9 +735,7 @@ impl App {
             theme::divider(ui);
 
             // ── 入出力 ──
-            let import_button = egui::Button::new(RichText::new("⭱ 読み込み").size(13.0))
-                .corner_radius(egui::CornerRadius::same(9))
-                .min_size(theme::h(theme::CTRL_H));
+            let import_button = theme::toolbar_button(RichText::new("⭱ 読み込み").size(13.0));
             if ui
                 .add_enabled(!running, import_button)
                 .on_hover_text(
@@ -752,9 +746,7 @@ impl App {
                 self.import_structure();
             }
 
-            let export_button = egui::Button::new(RichText::new("⭳ エクスポート").size(13.0))
-                .corner_radius(egui::CornerRadius::same(9))
-                .min_size(theme::h(theme::CTRL_H));
+            let export_button = theme::toolbar_button(RichText::new("⭳ エクスポート").size(13.0));
             if ui
                 .add_enabled(has_mol, export_button)
                 .on_hover_text("Mol2 / PDB / SDF / XYZ / SMILES で保存 (Ctrl+S)")

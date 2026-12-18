@@ -2,15 +2,15 @@
 //! given in OKLCH and converted to sRGB here.
 
 use egui::{
-    Button, Color32, CornerRadius, FontId, Frame, Margin, Response, RichText, Stroke, TextStyle,
-    Ui, Vec2, vec2,
+    Button, Color32, CornerRadius, FontId, Frame, IntoAtoms, Margin, Response, RichText, Stroke,
+    TextStyle, Ui, vec2,
 };
 use std::sync::LazyLock;
 
 use crate::mm_session::{Badge, Outcome};
 
 /// Height (px) of every toolbar control, so the row lines up.
-pub const CTRL_H: f32 = 32.0;
+const CTRL_H: f32 = 32.0;
 
 /// OKLCH (`l` in 0..1, hue in degrees) to sRGB, with Björn Ottosson's OKLab
 /// matrices.
@@ -176,20 +176,25 @@ pub fn group_label(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(10.5).strong().color(PAL.label));
 }
 
+/// A toolbar button at control height.
+pub fn toolbar_button<'a>(content: impl IntoAtoms<'a>) -> Button<'a> {
+    Button::new(content)
+        .corner_radius(CornerRadius::same(9))
+        .min_size(vec2(0.0, CTRL_H))
+}
+
 /// The primary blue call-to-action ("→ 3D 生成").
 pub fn accent_button(ui: &mut Ui, label: &str) -> Response {
     let p = &*PAL;
     ui.add(
-        Button::new(
+        toolbar_button(
             RichText::new(label)
                 .size(13.0)
                 .strong()
                 .color(Color32::WHITE),
         )
         .fill(p.accent)
-        .stroke(Stroke::new(1.0, p.accent_border))
-        .corner_radius(CornerRadius::same(9))
-        .min_size(vec2(0.0, CTRL_H)),
+        .stroke(Stroke::new(1.0, p.accent_border)),
     )
 }
 
@@ -292,9 +297,4 @@ fn outcome_note(outcome: Outcome) -> Option<&'static str> {
 /// A thin vertical divider matching the toolbar group separators.
 pub fn divider(ui: &mut Ui) -> Response {
     ui.add(egui::Separator::default().vertical().spacing(14.0))
-}
-
-/// Convenience for a height-only min-size `Vec2`.
-pub fn h(height: f32) -> Vec2 {
-    vec2(0.0, height)
 }
