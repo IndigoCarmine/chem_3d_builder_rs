@@ -1,18 +1,8 @@
-//! Geometry restraints handed to the MM minimizer.
-//!
-//! OpenBabel's `OBFFConstraints` is a cxx opaque type and therefore `!Send`, so
-//! it cannot be built here and moved to the worker thread that runs the
-//! minimization (see `mm_session::run_minimize`). What crosses the thread
-//! boundary is this module's plain [`Constraint`] — indices and a target value,
-//! nothing borrowed and nothing from the FFI — which the worker turns into an
-//! `openbabel::Constraints` on its own side, once per segment.
+//! Geometry restraints handed to the MM minimizer. `openbabel::Constraints` is
+//! `!Send`, so the plain [`Constraint`] crosses to the worker thread instead,
+//! which builds its own with [`to_ob`].
 
-/// One restraint on the geometry.
-///
-/// Atom indices are 0-based, matching `openbabel::Atom::index` and the indices
-/// the 3D viewport reports from a pick — `constraint_indices_are_zero_based`
-/// pins that the binding agrees, because an off-by-one here would silently
-/// restrain a neighbouring atom instead of failing.
+/// One restraint on the geometry, over 0-based atom indices.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Constraint {
     /// Hold the `a`–`b` separation at `length` Å.
@@ -34,29 +24,12 @@ pub enum Constraint {
     },
 }
 
-/// How stiff the restraints are.
-///
-/// OpenBabel applies one factor to the whole constraint set rather than per
-/// restraint, so this has to satisfy the most demanding kind -- the torsion.
-/// Distance and angle restraints are harmonic and unbounded, and hold at
-/// OpenBabel's own default of 50 000; a torsion restraint is a cosine well only
-/// `0.002 * factor` deep, which the force field's own torsional term can simply
-/// outweigh. Measured on butane's C-C-C-C dihedral pinned to 90 deg: it does
-/// not move at 50 000, lands within 5 deg at 1e6, and on the target at 1e8.
-/// Distance and angle restraints still hold at 1e8, so one factor serves all
-/// three.
-pub const FORCE_FACTOR: f64 = 1.0e8;
+/// Stiffness for the whole set. Torsion restraints are shallow cosine wells and
+/// need this much (butane's dihedral ignores 50 000, OpenBabel's default);
+/// distances and angles still hold at it.
+const FORCE_FACTOR: f64 = 1.0e8;
 
 impl Constraint {
-    /// How many atoms this kind of restraint needs.
-    pub fn arity(kind: Kind) -> usize {
-        match kind {
-            Kind::Distance => 2,
-            Kind::Angle => 3,
-            Kind::Torsion => 4,
-        }
-    }
-
     pub fn kind(&self) -> Kind {
         match self {
             Constraint::Distance { .. } => Kind::Distance,
@@ -94,7 +67,7 @@ impl Constraint {
     /// Build a restraint of `kind` over `atoms` aimed at `target`. `None` if the
     /// wrong number of atoms is given.
     pub fn new(kind: Kind, atoms: &[u32], target: f64) -> Option<Self> {
-        if atoms.len() != Self::arity(kind) {
+        if atoms.len() != kind.arity() {
             return None;
         }
         Some(match kind {
@@ -122,29 +95,9 @@ impl Constraint {
     /// Build a restraint of `kind` over `atoms`, targeting whatever the
     /// geometry currently reads. `None` if the wrong number of atoms is given.
     pub fn from_current(kind: Kind, atoms: &[u32], mol: &openbabel::Molecule) -> Option<Self> {
-        if atoms.len() != Self::arity(kind) {
-            return None;
-        }
-        Some(match kind {
-            Kind::Distance => Constraint::Distance {
-                a: atoms[0],
-                b: atoms[1],
-                length: mol.distance(atoms[0], atoms[1]),
-            },
-            Kind::Angle => Constraint::Angle {
-                a: atoms[0],
-                b: atoms[1],
-                c: atoms[2],
-                degrees: mol.angle(atoms[0], atoms[1], atoms[2]),
-            },
-            Kind::Torsion => Constraint::Torsion {
-                a: atoms[0],
-                b: atoms[1],
-                c: atoms[2],
-                d: atoms[3],
-                degrees: mol.torsion(atoms[0], atoms[1], atoms[2], atoms[3]),
-            },
-        })
+        let mut c = Self::new(kind, atoms, 0.0)?;
+        c.set_target(c.measure(mol));
+        Some(c)
     }
 
     /// What the geometry currently reads for this restraint's atoms, for showing
@@ -157,9 +110,8 @@ impl Constraint {
         }
     }
 
-    /// Every index this restraint names must exist in the molecule, and no atom
-    /// may appear twice — OpenBabel answers a degenerate restraint with a NaN
-    /// energy rather than an error.
+    /// Indices in range and distinct: OpenBabel answers a degenerate restraint
+    /// with a NaN energy.
     pub fn is_valid_for(&self, num_atoms: u32) -> bool {
         let atoms = self.atoms();
         atoms.iter().all(|&i| i < num_atoms)
@@ -182,6 +134,15 @@ pub enum Kind {
 impl Kind {
     pub const ALL: &'static [Kind] = &[Kind::Distance, Kind::Angle, Kind::Torsion];
 
+    /// How many atoms this kind of restraint needs.
+    pub fn arity(self) -> usize {
+        match self {
+            Kind::Distance => 2,
+            Kind::Angle => 3,
+            Kind::Torsion => 4,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Kind::Distance => "距離 (2原子)",
@@ -197,8 +158,7 @@ impl Kind {
         }
     }
 
-    /// The range the target box clamps to. A distance shorter than any real
-    /// contact, or an angle outside 0–180, is not a geometry to restrain towards.
+    /// The range the target box clamps to.
     pub fn range(self) -> std::ops::RangeInclusive<f64> {
         match self {
             Kind::Distance => 0.5..=20.0,
@@ -208,14 +168,9 @@ impl Kind {
         }
     }
 
-    /// Chemically meaningful targets, offered beside the free-text box so the
-    /// common intentions — "make this a hydrogen bond", "flatten this" — do not
-    /// have to be recalled as numbers.
+    /// Common targets offered beside the free-text box.
     pub fn presets(self) -> &'static [(&'static str, f64)] {
         match self {
-            // Hydrogen bonds are quoted two ways and the difference is a whole
-            // Ångström, so each says which atoms it means rather than leaving
-            // the user to guess which convention this box wants.
             Kind::Distance => &[
                 ("水素結合 H···受容体", 1.9),
                 ("水素結合 供与体···受容体", 2.9),
@@ -238,31 +193,9 @@ impl Kind {
     }
 }
 
-/// The combination OpenBabel cannot be trusted with: a dihedral restraint in a
-/// set that also holds an angle restraint.
-///
-/// A dihedral on its own is honoured exactly, and so is a dihedral beside a
-/// distance restraint. Add an angle restraint and the result stops being
-/// predictable — measured on butane asking for a 90 deg C-C-C-C dihedral at the
-/// shipping force factor:
-///
-/// ```text
-/// dihedral only                  89.9   ok
-/// dihedral + distance            90.2   ok
-/// dihedral + angle 1-2-3         92.9   ok
-/// dihedral + angle 0-1-2        118.9   wrong by 29 deg
-/// dihedral + distance + angle   180.0   ignored outright
-/// ```
-///
-/// Which angle spoils it depends on the angle, not on whether it shares atoms
-/// with the dihedral, and no amount of stiffness, step budget or convergence
-/// tightening changes the failures: from 1e3 to 1e10, to 50 000 steps, to a
-/// convergence of 1e-12, the bad cases stay bad. There is no rule here worth
-/// relying on, so the whole family is refused rather than shipped as a control
-/// that works four times in six.
-///
-/// What matters is that the app never runs such a set and hands back a
-/// structure whose dihedral was quietly ignored.
+/// Refuses a dihedral restraint alongside an angle restraint: OpenBabel then
+/// misses or ignores the dihedral, whatever the stiffness, step budget or
+/// convergence (see `an_angle_restraint_defeats_a_dihedral`).
 pub fn conflict(constraints: &[Constraint]) -> Option<&'static str> {
     let has = |k: Kind| constraints.iter().any(|c| c.kind() == k);
     (has(Kind::Torsion) && has(Kind::Angle)).then_some(
@@ -270,10 +203,7 @@ pub fn conflict(constraints: &[Constraint]) -> Option<&'static str> {
     )
 }
 
-/// Turn the plain description into OpenBabel's own constraint set.
-///
-/// Called on the worker thread — `openbabel::Constraints` is `!Send`, so this
-/// cannot be hoisted to the caller.
+/// OpenBabel's constraint set for `constraints`, skipping invalid ones.
 pub fn to_ob(constraints: &[Constraint], num_atoms: u32) -> openbabel::Constraints {
     let mut ob = openbabel::Constraints::new();
     for c in constraints.iter().filter(|c| c.is_valid_for(num_atoms)) {
@@ -321,16 +251,8 @@ mod tests {
         let _: Vec<_> = run.collect();
     }
 
-    /// The test the rest of this module rests on.
-    ///
-    /// OpenBabel's own `OBFFConstraints` numbers atoms from 1 (`OBAtom::GetIdx`),
-    /// while this crate's `Atom::index` and everything the app passes around
-    /// numbers them from 0. If the binding did not absorb that difference, every
-    /// restraint would quietly land on the neighbouring atom — a wrong answer
-    /// with no error anywhere, which is the worst way for this to be wrong.
-    ///
-    /// So: stretch the 0–1 bond well past any real C–C length and check that
-    /// the pair that moved is 0–1 and not 1–2.
+    /// OpenBabel numbers atoms from 1; an off-by-one in the binding would
+    /// silently restrain the neighbouring bond.
     #[test]
     fn constraint_indices_are_zero_based() {
         let _ob = crate::test_support::ob_guard();
@@ -366,7 +288,6 @@ mod tests {
         );
     }
 
-    /// An angle restraint holds, and holds the angle it names.
     #[test]
     fn an_angle_constraint_holds() {
         let _ob = crate::test_support::ob_guard();
@@ -395,19 +316,8 @@ mod tests {
         );
     }
 
-    /// A torsion restraint holds, and holds the angle it names.
-    ///
-    /// Butane's C-C-C-C dihedral is the case worth pinning: it relaxes to anti
-    /// (180 deg) on its own, so holding it at 90 deg is a real demand on the
-    /// restraint rather than something the force field would have done anyway.
-    ///
-    /// This is also the regression test for the bug that made dihedral
-    /// restraints look impossible. OpenBabel copies its force factor into each
-    /// restraint as that restraint is added, so a factor set afterwards reached
-    /// nothing already there, and every torsion ran at the default 50 000 --
-    /// far too soft for a bounded cosine well. It looked exactly like a broken
-    /// torsion term, which is what it was mistaken for. `openbabel_rs` now
-    /// rebuilds the set so the factor applies whatever the order.
+    /// Butane relaxes to anti on its own, so 90 deg is a real demand. Also
+    /// catches the force factor not reaching restraints added before it.
     #[test]
     fn a_torsion_constraint_holds() {
         let _ob = crate::test_support::ob_guard();
@@ -438,9 +348,6 @@ mod tests {
         );
     }
 
-    /// A dihedral holds alongside a distance restraint — the combination that
-    /// does work — with each checked separately, because a set that silently
-    /// dropped one would still pass a test that only looked at the other.
     #[test]
     fn a_torsion_holds_alongside_a_distance() {
         let _ob = crate::test_support::ob_guard();
@@ -471,7 +378,6 @@ mod tests {
         );
     }
 
-    /// Distance and angle together, the other pair that works.
     #[test]
     fn a_distance_and_an_angle_hold_together() {
         let _ob = crate::test_support::ob_guard();
@@ -501,9 +407,7 @@ mod tests {
         );
     }
 
-    /// The measurement behind [`conflict`]: with an angle restraint in the set
-    /// the dihedral is ignored outright. Pinned so that the day OpenBabel
-    /// honours both, this test fails and the refusal can go.
+    /// The reason for [`conflict`]; when this fails, the refusal can go.
     #[test]
     fn an_angle_restraint_defeats_a_dihedral() {
         let _ob = crate::test_support::ob_guard();
@@ -536,7 +440,6 @@ mod tests {
         );
     }
 
-    /// The refusal fires on exactly that pair and nothing else.
     #[test]
     fn conflict_names_only_the_dihedral_and_angle_pair() {
         let d = Constraint::Distance {
