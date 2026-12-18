@@ -90,18 +90,11 @@ impl Rotation {
         })
     }
 
-    /// The `a`–`b`–`c`–`d` quadruple whose angle this rotation changes, for
-    /// reading the torsion back out of OpenBabel.
-    pub fn torsion_atoms(&self) -> Option<[u32; 4]> {
-        let (a, d) = self.reference?;
-        Some([a, self.dof.b, self.dof.c, d])
-    }
-
     /// The current torsion in degrees, or `None` for a bond with no substituent
     /// on one side to measure against.
     pub fn angle_degrees(&self, mol: &Molecule) -> Option<f64> {
-        let [a, b, c, d] = self.torsion_atoms()?;
-        Some(mol.torsion(a, b, c, d))
+        let (a, d) = self.reference?;
+        Some(mol.torsion(a, self.dof.b, self.dof.c, d))
     }
 
     pub fn moving_atoms(&self) -> &[u32] {
