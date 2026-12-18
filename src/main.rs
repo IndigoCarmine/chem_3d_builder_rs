@@ -1,15 +1,5 @@
-//! chem_3d_builder_rs — draw a 2D structure on the left, turn it into a 3D
-//! structure, and run molecular-mechanics minimization on the right.
-//!
-//! Glues together three crates:
-//! - chembuider_rs      : 2D structure editor (egui widget)
-//! - moleucle_3dview_rs : 3D molecule viewer (egui + wgpu)
-//! - openbabel          : hydrogen addition, 3D generation, MM force fields,
-//!   minimization and every import/export format
-//!
-//! See `bridge.rs` for the 2D → 3D conversion, `mm_session.rs` for how a
-//! minimization run is kept off the UI thread, and `edit3d.rs` / `dihedral.rs` /
-//! `ik.rs` for editing the 3D structure in place.
+//! Draw a 2D structure (chembuider_rs) on the left, build it in 3D and minimize
+//! it with OpenBabel, and view and edit it (moleucle_3dview_rs) on the right.
 
 mod bridge;
 mod constraints;
@@ -36,9 +26,7 @@ use moleucle_3dview_rs::RenderStyle;
 use theme::PAL;
 use viewport3d::Viewport3d;
 
-/// Export targets offered in the save dialog. OpenBabel picks the writer from
-/// the extension, so this list and its inference must agree — `writes_every_offered_format`
-/// pins that.
+/// Export targets. OpenBabel picks the writer from the extension.
 const FORMATS: &[(&str, &[&str])] = &[
     ("Tripos Mol2", &["mol2"]),
     ("PDB", &["pdb"]),
@@ -47,13 +35,7 @@ const FORMATS: &[(&str, &[&str])] = &[
     ("SMILES", &["smi"]),
 ];
 
-/// Import sources. Same deal in reverse — OpenBabel picks the reader from the
-/// extension, and `reads_every_offered_format` pins that every one of these
-/// resolves to a reader that is actually built into the library.
-///
-/// CML and CIF are deliberately absent: OpenBabel builds them against libxml2,
-/// which `openbabel_rs` does not pull in, so offering them would put filters in
-/// the dialog that fail on every file.
+/// Import sources. No CML or CIF: they need libxml2, which `openbabel_rs` lacks.
 const READ_FORMATS: &[(&str, &[&str])] = &[
     ("MDL Molfile / SDF", &["mol", "sdf"]),
     ("Tripos Mol2", &["mol2"]),
@@ -63,20 +45,13 @@ const READ_FORMATS: &[(&str, &[&str])] = &[
     ("InChI", &["inchi"]),
 ];
 
-/// Image targets.
-///
-/// Unlike the structure formats these are not interchangeable: each is a
-/// different renderer, and two of them write a PNG. `rfd` reports only the path
-/// the user chose, never which filter was active, so the extension cannot tell
-/// them apart — the choice has to be made before the dialog opens, which is why
-/// the toolbar's 画像 button is a menu.
+/// Image targets. Two write a PNG, and `rfd` does not report the chosen filter,
+/// so the kind is picked from a menu before the dialog opens.
 #[derive(Clone, Copy)]
 enum ImageKind {
-    /// The 3D viewport exactly as it is on screen.
     View3d,
-    /// The 2D structure drawing, rasterised (see `structure_png`).
     Structure2dPng,
-    /// The structure as a vector drawing, from OpenBabel's depiction writer.
+    /// From OpenBabel's depiction writer.
     Structure2dSvg,
 }
 
@@ -126,17 +101,11 @@ struct App {
     render_state: Option<egui_wgpu::RenderState>,
     ff_kind: FfKind,
     mm: MmState,
-    /// Selection and controls for editing the 3D structure directly.
     edit: Edit3d,
-    /// Last conversion error, surfaced in the energy badge (the refined design
-    /// has no status bar — drawing tools and errors go through the widget's
-    /// keyboard shortcuts / the badge instead).
+    /// Shown in the energy badge.
     error: Option<String>,
-    /// What `error` held the last time it was written to the log. The badge is
-    /// the only place an error is shown, so nothing about a failure escapes the
-    /// running process unless it is mirrored out — see `log_error_changes`.
+    /// Last values written to the log by `log_error_changes`.
     logged_error: Option<String>,
-    /// The same, for the 3D viewport's draw error.
     logged_draw_error: Option<String>,
 }
 
@@ -146,10 +115,6 @@ impl App {
         theme::install(&cc.egui_ctx);
 
         if cc.wgpu_render_state.is_none() {
-            // Fatal for the 3D half of the app: the central panel can only show
-            // an apology from here on. Worth a line in the log, because the
-            // window still opens and the failure otherwise looks like a
-            // rendering glitch rather than a missing backend.
             log::error!("no wgpu render state — the 3D viewport is unavailable");
         }
 
@@ -169,18 +134,8 @@ impl App {
         }
     }
 
-    /// Mirror `error` to the log whenever it changes.
-    ///
-    /// Every failure path in the app ends in `self.error = Some(..)`, and the
-    /// energy badge is the only thing that reads it — so a run that went wrong
-    /// leaves no trace outside the window. Watching the field from one place
-    /// beats logging at each of the two dozen assignments: it cannot be
-    /// forgotten by a later one, and comparing against the last logged value
-    /// keeps a message that persists across frames to a single line.
-    ///
-    /// `draw` is the 3D viewport's own failure, which never reaches `error` —
-    /// it is painted straight into the central panel — but fails every frame
-    /// once it starts, so it needs the same edge detection.
+    /// Log `error` and the viewport's `draw` error once each time they change,
+    /// rather than at every assignment or every frame.
     fn log_error_changes(&mut self, draw: Option<String>) {
         if draw != self.logged_draw_error {
             if let Some(message) = &draw {
@@ -219,9 +174,7 @@ impl App {
         ctx.set_fonts(fonts);
     }
 
-    /// Hand a freshly built or loaded molecule to the viewer and the MM state.
-    /// Every 3D selection is dropped: the indices in it belong to the structure
-    /// being replaced.
+    /// Show a freshly built or loaded molecule, dropping the old selection.
     fn adopt(&mut self, mol: openbabel::Molecule) {
         self.viewport.set_molecule(bridge::to_viewer_molecule(&mol));
         self.viewport.focus_on_molecule_center();
@@ -235,21 +188,15 @@ impl App {
         match bridge::to_ob_molecule(&self.editor.molecule, self.ff_kind.ob_id()) {
             Ok(converted) => {
                 self.adopt(converted.mol);
-                // After `adopt`, which clears the error: a cramped geometry is
-                // still worth showing, and the badge is where it goes.
+                // After `adopt`, which clears the error.
                 self.error = converted.warning;
             }
             Err(e) => self.error = Some(e),
         }
     }
 
-    /// Read a structure file into the 3D side. OpenBabel picks the reader from
-    /// the extension, the same way the export path picks the writer.
-    ///
-    /// The 2D canvas is deliberately left alone: `bridge.rs` only converts 2D →
-    /// OpenBabel, so there is nothing to draw the imported structure with. The
-    /// button's hover text says so, because pressing "→ 3D 生成" afterwards
-    /// throws the import away.
+    /// Read a structure file into the 3D side only: nothing converts it back to
+    /// 2D.
     fn import_structure(&mut self) {
         let mut dialog = rfd::FileDialog::new().set_title("構造を読み込み");
         for (name, exts) in READ_FORMATS {
@@ -274,15 +221,8 @@ impl App {
             self.error = Some("ファイルに原子がありません。".to_string());
             return;
         }
-        // SMILES and InChI carry no geometry, and a 2D file has none either.
-        // Everything downstream — the viewer, MM, the editing gestures — needs
-        // real 3D coordinates, so build them here rather than failing later.
-        //
-        // `has_3d()` alone is not enough: it reports the dimension the *format*
-        // declares, and Mol2 and SDF declare three whatever the numbers say. A
-        // 2D sketch saved as Mol2 therefore arrives claiming to be 3D with every
-        // z at zero, which loads as a pile of overlapping atoms with an energy in
-        // the hundreds of millions. Checking the coordinates catches that.
+        // `has_3d()` reports what the format declares: Mol2 and SDF claim 3D
+        // even for a flat sketch, so check the coordinates too.
         let flat = geom3d::is_planar(&bridge::coordinates(&mol));
         if !mol.has_3d() || flat {
             mol.add_hydrogens();
@@ -293,19 +233,12 @@ impl App {
         }
         self.adopt(mol);
         if flat {
-            // Said plainly, because it means the file did not carry the
-            // conformation the user may have expected to get back.
             self.error = Some("平面構造だったため、立体構造を生成しました。".to_string());
         }
     }
 
-    /// Write the current 3D structure out. OpenBabel picks the writer from the
-    /// extension the user chose in the native save dialog. A no-op with an error
-    /// badge if there is no 3D structure to write yet. Shared by the toolbar's
-    /// Export button and Ctrl+S.
+    /// Write the current 3D structure out (toolbar button and Ctrl+S).
     fn export_structure(&mut self) {
-        // `mol` is None while a worker owns the molecule, but the button and the
-        // shortcut are both gated on that, so this only fires before 3D generation.
         let Some(mol) = self.mm.mol() else {
             self.error = Some("3D構造がありません。先に「→ 3D 生成」してください。".to_string());
             return;
@@ -321,8 +254,6 @@ impl App {
             return; // user cancelled
         };
 
-        // `write_file` takes a &str, so a path we cannot render is a real error
-        // rather than something to unwrap through.
         let Some(path) = path.to_str() else {
             self.error = Some("パスに使用できない文字が含まれています。".to_string());
             return;
@@ -383,13 +314,10 @@ impl App {
         match self.mm.poll() {
             PollOutcome::Frame(coords) => {
                 let _ = self.viewport.update_positions_angstrom(&coords);
-                // The snapshots describe a geometry the minimizer has now moved
-                // past, so "undo the last rotation" would jump backwards
-                // through a run the user did not ask to undo.
+                // Undo snapshots predate the minimized geometry.
                 self.edit.clear_undo();
                 ctx.request_repaint();
             }
-            // Without this the UI sleeps and never polls the worker again.
             PollOutcome::Waiting => ctx.request_repaint(),
             PollOutcome::Failed(e) => self.error = Some(e),
             PollOutcome::Idle => {}
@@ -412,8 +340,7 @@ impl App {
         Ok(())
     }
 
-    /// Turn the armed bond. `absolute` sets the torsion outright rather than
-    /// adding to it, which is what the panel's angle box does.
+    /// Turn the armed bond by `degrees`, or to `degrees` if `absolute`.
     fn rotate_selected_bond(&mut self, degrees: f64, absolute: bool) {
         let (Some(anchor), Some(bond)) = (self.edit.selection.anchor, self.edit.selection.bond)
         else {
@@ -427,9 +354,6 @@ impl App {
         let rotation = match dihedral::Rotation::resolve(mol, bond, anchor) {
             Ok(r) => r,
             Err(reject) => {
-                // Name the bond: the panel shows a selection, but the log did
-                // not, which made a refusal impossible to tell from a misclick
-                // after the fact.
                 let named = match mol.bond(bond) {
                     Some(b) => format!(
                         "{} – {}: {}",
@@ -455,9 +379,6 @@ impl App {
 
         let coords = bridge::coordinates(mol);
         let next = rotation.rotated(&coords, delta);
-        // Only remember the previous geometry once the new one is actually in
-        // place, so a failed edit does not leave an undo step that changes
-        // nothing.
         match self.commit_geometry(&next) {
             Ok(()) => {
                 self.edit.push_undo(coords);
@@ -481,8 +402,6 @@ impl App {
         let solution = match ik::solve(mol, &coords, a, b, goal) {
             Ok(s) => s,
             Err(e) => {
-                // Same reason as the bond refusal: without the pair, neither the
-                // user nor the log can tell a correct refusal from a misclick.
                 let named = format!(
                     "{} – {}: {}",
                     atom_label(mol, a),
@@ -533,14 +452,8 @@ impl App {
         self.error = self.commit_geometry(&coords).err();
     }
 
-    /// Resolve the selection against the molecule once a frame: refresh the
-    /// viewer's highlights, hand the panel the names it needs, and read back the
-    /// numbers it displays.
-    ///
-    /// Doing all three in one pass matters because each is an OpenBabel call
-    /// behind a process-global lock, and resolving the rotation is the expensive
-    /// one — the panel wants the torsion and the highlights want the moving
-    /// side, which is the same resolution twice.
+    /// Once a frame: refresh the viewer's highlights and read back the numbers
+    /// the panel shows, resolving the rotation only once for both.
     fn sync_selection(&mut self) -> Readout {
         let Some(mol) = self.mm.mol() else {
             self.edit.set_resolved(None, Vec::new());
@@ -573,8 +486,6 @@ impl App {
 
         let pair_distance = self.edit.ik_pair().map(|[a, b]| mol.distance(a, b));
 
-        // The restraint readouts: what the pending pick would measure, and where
-        // every restraint already added stands right now.
         let kind = self.edit.constraint_kind;
         let pending_constraint = self
             .edit
@@ -606,16 +517,10 @@ impl App {
         self.viewport.set_state_by_type(pairs);
     }
 
-    /// The refined design's single compact toolbar:
-    /// `編集 │ 力場 · 変換  ───  E badge │ 表示`.
-    /// Drawing tools (element / bond-order / tool / delete) live in the 2D
-    /// widget's own keyboard shortcuts, so they are intentionally absent here.
+    /// `編集 │ 力場 · 変換 · 入出力  ───  E badge │ 表示`. While a run holds
+    /// OpenBabel, everything that would call it is disabled.
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        // While a run is in flight a worker holds the molecule and OpenBabel's
-        // global lock, so everything that would reach OpenBabel waits it out.
         let running = self.mm.is_running();
-        // None in both Empty and Running, which is exactly what the MM and
-        // export buttons want to be disabled on.
         let has_mol = self.mm.mol().is_some();
 
         ui.horizontal(|ui| {
@@ -667,9 +572,6 @@ impl App {
                 self.generate_3d();
             }
 
-            // A run now continues until the geometry converges, so it can last
-            // longer than the old fixed budget did — the button stays live and
-            // stops it at the next segment boundary.
             let mm_button = if running {
                 theme::toolbar_button(RichText::new("■ 停止").size(13.0).color(PAL.danger_text))
                     .fill(PAL.danger_bg)
@@ -680,17 +582,13 @@ impl App {
                     RichText::new(" MM 最小化").size(13.0).color(PAL.text),
                 ))
             };
-            // `has_mol` is false while running (the worker owns the molecule), so
-            // the stop button has to be enabled on its own terms.
             if ui.add_enabled(has_mol || running, mm_button).clicked() {
                 if running {
                     self.mm.cancel();
                 } else {
                     let ctx = ui.ctx().clone();
                     let constraints = self.edit.constraints.clone();
-                    // Refused rather than run: OpenBabel would drop the dihedral
-                    // and hand back a structure that ignored what was asked for,
-                    // with nothing on screen saying so.
+                    // OpenBabel would silently drop a conflicting constraint.
                     match constraints::conflict(&constraints) {
                         Some(message) => self.error = Some(message.to_string()),
                         None => {
@@ -724,13 +622,9 @@ impl App {
                 self.export_structure();
             }
 
-            // A menu rather than a button: two of the three targets are PNGs, and
-            // the save dialog cannot report which filter was chosen, so the kind
-            // has to be settled before it opens.
             let mut image_kind = None;
             ui.add_enabled_ui(has_mol, |ui| {
-                // No dropdown arrow in the label: the CJK fallback fonts this app
-                // loads have no glyph for one, so it renders as a tofu box.
+                // No dropdown arrow: the CJK fallback fonts have no glyph for it.
                 ui.menu_button(RichText::new("🖼 画像").size(13.0), |ui| {
                     for kind in ImageKind::ALL {
                         if ui.button(kind.label()).clicked() {
@@ -746,7 +640,7 @@ impl App {
                 self.export_image(kind);
             }
 
-            // ── right cluster (margin-auto): エネルギー … 表示 ──
+            // ── right: エネルギー … 表示 ──
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let mut style = self.viewport.render_style();
                 egui::ComboBox::from_id_salt("view_style")
@@ -790,7 +684,6 @@ fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) -> Re
     writer.write_image_data(rgba).map_err(|e| e.to_string())
 }
 
-/// Human-friendly label for the 3D render-style combo.
 fn style_label(style: RenderStyle) -> &'static str {
     match style {
         RenderStyle::BallStick => "Ball & Stick",
@@ -805,9 +698,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.advance_mm(&ctx);
 
-        // Ctrl+S / Ctrl+O (Cmd on macOS) export and import. Consumed so they do
-        // not also reach the 2D editor widget — including while a minimization
-        // holds the molecule, where they are inert like the buttons beside them.
+        // Consumed even while running, so they never reach the 2D editor.
         let running = self.mm.is_running();
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) && !running {
             self.export_structure();
@@ -825,9 +716,6 @@ impl eframe::App for App {
                 self.toolbar(ui);
             });
 
-        // Bare workspace: white 2D canvas on the left, dark 3D viewport on the
-        // right (both widgets paint their own background). No panel chrome —
-        // the refined design shows the canvases edge-to-edge.
         let bare = egui::Frame::new().fill(PAL.panel);
         egui::Panel::left("editor_2d")
             .resizable(true)
@@ -839,9 +727,7 @@ impl eframe::App for App {
 
         let readout = self.sync_selection();
 
-        // The 3D editing controls only mean anything once there is a structure,
-        // and the panel has to be laid out before the central viewport claims
-        // the rest of the width.
+        // Before the central panel, which takes the remaining width.
         let mut action = None;
         let mut draw_error = None;
         if self.viewport.has_molecule() {
@@ -875,10 +761,7 @@ impl eframe::App for App {
             .frame(bare)
             .show(ui, |ui| match &self.render_state {
                 Some(rs) => {
-                    // The wheel belongs to the camera unless a rotation is armed
-                    // — that is the whole difference between zooming and turning
-                    // a bond, and it has to be decided before the viewport reads
-                    // the scroll.
+                    // The wheel turns the armed bond instead of zooming.
                     let capture = self.edit.selection.is_armed() && !running;
                     match self.viewport.show(ui, rs, capture) {
                         Ok(response) => {
@@ -917,8 +800,7 @@ impl eframe::App for App {
             None => {}
         }
 
-        // Last, so an error raised by the actions just above is carried out on
-        // this frame rather than the next one.
+        // Last, so errors from the actions above are logged this frame.
         self.log_error_changes(draw_error);
     }
 
@@ -930,15 +812,10 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
-    // eframe, egui and wgpu all report through `log`, so without a logger every
-    // adapter-selection failure and surface warning is silently discarded. Warn
-    // is the useful default here — info floods with per-frame wgpu chatter — and
-    // RUST_LOG still overrides it.
+    // Not info: wgpu logs every frame at that level. RUST_LOG overrides.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
-    // Not strictly required — every OpenBabel entry point does this itself — but
-    // it pins where the library's data directory is resolved, which is the part
-    // that has to survive being packaged into an installer.
+    // Resolves OpenBabel's data directory up front, as packaged builds need.
     openbabel::init();
 
     let options = eframe::NativeOptions {
@@ -966,9 +843,7 @@ mod tests {
         dir
     }
 
-    /// `export_structure` has no format logic of its own — it hands the path to
-    /// OpenBabel and lets the extension pick the writer. So what needs pinning is
-    /// that every extension the dialog offers is one OpenBabel actually infers.
+    /// Every offered extension must resolve to an OpenBabel writer.
     #[test]
     fn writes_every_offered_format() {
         let _ob = crate::test_support::ob_guard();
@@ -991,14 +866,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The mirror of the export test, and the reason it is worth having twice:
-    /// readers and writers are separate OpenBabel plugins, and this build ships
-    /// a different set of each. A format whose reader is missing would leave the
-    /// import dialog offering a filter that fails on every file the user picks.
-    ///
-    /// Every format is tried before reporting, rather than panicking on the
-    /// first: when the plugin set changes, one run should name everything that
-    /// broke instead of one thing at a time.
+    /// Every offered extension must resolve to an OpenBabel reader (a separate
+    /// plugin from the writer). Reports all failures at once.
     #[test]
     fn reads_every_offered_format() {
         let _ob = crate::test_support::ob_guard();
@@ -1018,9 +887,7 @@ mod tests {
                     continue;
                 }
                 match openbabel::Molecule::read_file(p, None) {
-                    // Hydrogens survive some formats and not others (SMILES and
-                    // InChI drop them by design), so the heavy-atom count is the
-                    // part that has to round-trip.
+                    // SMILES and InChI drop hydrogens.
                     Ok(read) if read.num_heavy_atoms() == heavy => {}
                     Ok(read) => failures.push(format!(
                         "{name} (.{ext}): {} heavy atoms back, expected {heavy}",
