@@ -357,10 +357,7 @@ mod tests {
         atom(mol, "C", x, y, 0)
     }
 
-    /// 5-benzylidenebarbituric acid: three carbonyls plus an exocyclic C=C on
-    /// the ring carbon between two of them. This is the structure OpenBabel's
-    /// builder fails on at random, so both the conversion test and the stress
-    /// test above are built from it.
+    /// 5-benzylidenebarbituric acid, which OpenBabel's builder fails on at random.
     fn benzylidene_barbituric_acid() -> chembuider_rs::Molecule {
         let mut m = chembuider_rs::Molecule::default();
         let c2 = carbon(&mut m, 0.0, 1.4);
@@ -396,22 +393,11 @@ mod tests {
         m
     }
 
-    /// 5-benzylidenebarbituric acid: three carbonyls plus an exocyclic C=C on the
-    /// ring carbon between two of them. Grounds that this shape converts at all,
-    /// so a report of "it won't go 3D" points at the drawing, not the chemistry.
     #[test]
     fn benzylidene_barbituric_acid_converts() {
         let _ob = crate::test_support::ob_guard();
         let m = benzylidene_barbituric_acid();
-        // Repeatedly, because this is exactly the structure OpenBabel's builder
-        // fails on at random — about one attempt in eight lands on overlapping
-        // atoms or NaN coordinates. A single pass here would go green while the
-        // app still failed for the user roughly every eighth press.
-        //
-        // The energy assertion is the load-bearing one. A cramped geometry is
-        // handed on rather than refused, so "it converted" no longer says much;
-        // what has to hold is that whatever comes back is something the rest of
-        // the app can use, and a NaN energy is exactly what it cannot.
+        // Repeatedly, because the builder fails about one attempt in eight.
         for run in 0..20 {
             let converted = to_ob_molecule(&m, "UFF")
                 .unwrap_or_else(|e| panic!("run {run}: benzylidene barbituric acid failed: {e}"));
@@ -429,11 +415,8 @@ mod tests {
         }
     }
 
-    /// Does asking the same topology for its energy over and over poison
-    /// OpenBabel's shared force-field object? `OBForceField::Setup` takes a fast
-    /// path when the molecule looks topologically identical to the last one, and
-    /// a setup that failed leaves the shared instance marked invalid — which is
-    /// exactly the shape of this crate's retry loop.
+    /// Does a failed setup poison OpenBabel's shared force field for the next
+    /// identical topology, as in the retry loop?
     /// `cargo test -- --ignored --nocapture forcefield_singleton_poisoning`
     #[test]
     #[ignore = "measurement"]
@@ -467,9 +450,7 @@ mod tests {
         );
     }
 
-    /// Prints the distribution of single-point energies OBBuilder produces for
-    /// the awkward structure below, so `ENERGY_CEILING` is chosen from data
-    /// rather than guessed. Ignored: it is a measurement, not an assertion.
+    /// Prints the energy distribution `ENERGY_CEILING` is chosen from.
     /// `cargo test -- --ignored --nocapture press_energy_distribution`
     #[test]
     #[ignore = "measurement; prints the distribution ENERGY_CEILING is drawn from"]
@@ -507,15 +488,8 @@ mod tests {
         );
     }
 
-    /// How often pressing "→ 3D 生成" gives back something with an absurd
-    /// energy, measured rather than argued about.
-    ///
-    /// Ignored because it is a statistical check over 400 builds, not a unit
-    /// test: run it with `cargo test -- --ignored --nocapture bad_press_rate`
-    /// after touching `inspect_geometry`. The number it prints is the one the
-    /// user experiences as "何回か押していると NaN になる"; before the coordinate
-    /// bound and the non-bonded threshold it sat at roughly one press in
-    /// seventy.
+    /// How often "→ 3D 生成" gives back an absurd energy, over 400 builds.
+    /// `cargo test -- --ignored --nocapture bad_press_rate`
     #[test]
     #[ignore = "statistical; run explicitly after changing inspect_geometry"]
     fn bad_press_rate() {
@@ -548,11 +522,6 @@ mod tests {
         assert_eq!(absurd, 0, "a press must never hand back an absurd energy");
     }
 
-    /// The failure that made pressing "→ 3D 生成" repeatedly produce a NaN
-    /// energy: OBBuilder sometimes flings one atom to a finite but astronomical
-    /// coordinate and lets the rest collapse together. Judged on separation
-    /// alone that reads as a merely tight contact and gets handed on, and the
-    /// force field then returns `inf`. The coordinate bound is what names it.
     #[test]
     fn a_runaway_coordinate_is_unusable() {
         let _ob = crate::test_support::ob_guard();
@@ -576,9 +545,6 @@ mod tests {
         }
     }
 
-    /// Bonded atoms are legitimately closer than the non-bonded threshold — a
-    /// C–H bond is about 1.09 Å — so a check that did not consult the topology
-    /// would call every ordinary structure cramped and warn on all of them.
     #[test]
     fn ordinary_bonds_are_not_mistaken_for_close_contacts() {
         let _ob = crate::test_support::ob_guard();
@@ -592,9 +558,6 @@ mod tests {
         }
     }
 
-    /// Two atoms on the same spot drive OpenBabel's builder to NaN coordinates
-    /// while `generate_3d` still returns true, so the structure silently reaches
-    /// the viewer as nothing at all. Both guards exist to stop that.
     #[test]
     fn overlapping_atoms_are_rejected_not_silently_nan() {
         let _ob = crate::test_support::ob_guard();
@@ -648,8 +611,6 @@ mod tests {
         );
     }
 
-    /// The editor has always carried a formal charge; before OpenBabel it was
-    /// dropped on the way to 3D.
     #[test]
     fn formal_charge_reaches_openbabel() {
         let _ob = crate::test_support::ob_guard();
@@ -675,9 +636,6 @@ mod tests {
         assert!(to_ob_molecule(&mol, "UFF").is_err());
     }
 
-    /// Benzene drawn as an alternating ring: OpenBabel perceives the aromaticity
-    /// the old exporter never did (which is what earns `C.ar` in MOL2), while
-    /// `order` stays Kekulé so the viewer can draw it.
     #[test]
     fn benzene_is_perceived_aromatic_and_reaches_the_viewer() {
         let _ob = crate::test_support::ob_guard();
