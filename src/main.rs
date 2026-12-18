@@ -946,7 +946,6 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1500.0, 900.0])
             .with_title("Chem 3D Builder — 2D → 3D → MM"),
-        wgpu_options: Default::default(),
         ..Default::default()
     };
 
