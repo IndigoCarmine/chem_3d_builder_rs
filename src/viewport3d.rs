@@ -39,21 +39,10 @@ pub struct Frame3dResponse {
     /// A right-click, not a right-drag. egui does not report a click after a
     /// drag, so this never fires while the user is panning.
     pub secondary: Option<Hit>,
-    pub hovered: Option<Hit>,
     /// Wheel travel in lines — one notch on a mouse wheel — and non-zero only
     /// when `show` was called with `capture_scroll`, in which case the camera
     /// did not consume it.
     pub scroll_lines: f32,
-}
-
-/// Everything a hover pick depends on. Parking the pointer over the view would
-/// otherwise re-run the whole ray test every frame; upstream caches on the same
-/// key and the reason carries over unchanged.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct HoverKey {
-    pointer: [u32; 2],
-    view_proj: [u32; 16],
-    geometry_revision: u64,
 }
 
 pub struct Viewport3d {
@@ -61,7 +50,6 @@ pub struct Viewport3d {
     camera: OrbitalCamera,
     offscreen: OffscreenRenderer,
     shared_states: SharedRenderStates,
-    last_hover: Option<(HoverKey, Hit)>,
     /// Size of the last rendered frame, for `read_rgba` to label its output.
     last_size: (u32, u32),
 }
@@ -81,14 +69,12 @@ impl Viewport3d {
             camera: OrbitalCamera::default(),
             offscreen,
             shared_states: new_shared_states(),
-            last_hover: None,
             last_size: (1, 1),
         }
     }
 
     pub fn set_molecule(&mut self, molecule: Molecule) {
         self.viewer.set_molecule(molecule);
-        self.last_hover = None;
     }
 
     pub fn has_molecule(&self) -> bool {
@@ -97,7 +83,6 @@ impl Viewport3d {
 
     /// Update atom positions in place from Ångström coordinates.
     pub fn update_positions_angstrom(&mut self, coords: &[[f32; 3]]) -> Result<(), String> {
-        self.last_hover = None;
         self.viewer.update_positions_angstrom(coords)
     }
 
@@ -222,19 +207,6 @@ impl Viewport3d {
         }
     }
 
-    fn hover_key(&self, pointer: egui::Pos2) -> HoverKey {
-        let view_proj = self.camera.view_projection().data;
-        let mut view_proj_bits = [0u32; 16];
-        for (dst, src) in view_proj_bits.iter_mut().zip(view_proj.iter()) {
-            *dst = src.to_bits();
-        }
-        HoverKey {
-            pointer: [pointer.x.to_bits(), pointer.y.to_bits()],
-            view_proj: view_proj_bits,
-            geometry_revision: self.viewer.revision(),
-        }
-    }
-
     fn handle_interaction(
         &mut self,
         ctx: &egui::Context,
@@ -242,25 +214,6 @@ impl Viewport3d {
         capture_scroll: bool,
     ) -> Frame3dResponse {
         let mut out = Frame3dResponse::default();
-
-        // Orbiting is not pointing: the hover key includes the camera, so a drag
-        // misses the cache every frame, exactly when the frame budget is
-        // tightest.
-        if response.hovered()
-            && !response.dragged()
-            && let Some(pointer) = response.hover_pos()
-        {
-            let key = self.hover_key(pointer);
-            let hit = match self.last_hover {
-                Some((cached, hit)) if cached == key => hit,
-                _ => {
-                    let hit = self.pick_at(pointer, response.rect);
-                    self.last_hover = Some((key, hit));
-                    hit
-                }
-            };
-            out.hovered = Some(hit);
-        }
 
         // DIFFERS (2/3): the host gets first refusal on the wheel, so a dihedral
         // rotation can claim it while the camera keeps it the rest of the time.
