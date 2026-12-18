@@ -780,10 +780,14 @@ impl App {
                 egui::ComboBox::from_id_salt("view_style")
                     .selected_text(style_label(style))
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut style, RenderStyle::BallStick, "Ball & Stick");
-                        ui.selectable_value(&mut style, RenderStyle::BallOnly, "Ball Only");
-                        ui.selectable_value(&mut style, RenderStyle::Circles, "Circles");
-                        ui.selectable_value(&mut style, RenderStyle::Wireframe, "Wireframe");
+                        for option in [
+                            RenderStyle::BallStick,
+                            RenderStyle::BallOnly,
+                            RenderStyle::Circles,
+                            RenderStyle::Wireframe,
+                        ] {
+                            ui.selectable_value(&mut style, option, style_label(option));
+                        }
                     });
                 self.viewport.set_render_style(style);
                 theme::group_label(ui, "表示");
