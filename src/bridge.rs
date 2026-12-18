@@ -1,21 +1,9 @@
-//! Bridge layer between the three crates.
+//! 2D editor structure → OpenBabel molecule → 3D viewer molecule.
 //!
-//! The 2D editor (`chembuider_rs`) produces a flat structure with **no explicit
-//! hydrogens** and z = 0. OpenBabel does the missing 2D → 3D work — hydrogens
-//! from real valence rules and an initial geometry from fragment templates plus
-//! a force-field cleanup (`gen3d`) — and stays the single source of truth from
-//! then on: minimization, energies and every export format read the same
-//! `openbabel::Molecule`. The 3D viewer (`moleucle_3dview_rs`) wants nm units
-//! (Å × 0.1), so only that last hop converts.
-//!
-//! The structure reaches OpenBabel as an MDL V2000 mol block rather than through
-//! `add_atom`/`add_bond`, because that is the only way to get its valence model.
-//! An `OBAtom`'s implicit-hydrogen count is a stored property, not a derived one:
-//! atoms built through the API have zero, `add_hydrogens` only makes an existing
-//! count explicit, and there is no "assign typical valence" call. The MDL reader
-//! is what applies the model, so this hands it a block and lets it do the
-//! chemistry — including the charge-aware part the old valence table got wrong
-//! (N → NH₃, but N⁺ → NH₄⁺).
+//! The 2D structure (no hydrogens, z = 0) reaches OpenBabel as an MDL mol block
+//! rather than through `add_atom`/`add_bond`: only the MDL reader assigns
+//! implicit hydrogens from valence (and charge), which `add_hydrogens` needs.
+//! OpenBabel then builds the 3D geometry and stays the source of truth.
 
 use chembuider_rs::BondOrder;
 use openbabel::Molecule;
@@ -28,12 +16,8 @@ fn order_num(o: &BondOrder) -> u32 {
     }
 }
 
-/// Serialize the editor's structure as an MDL V2000 mol block.
-///
-/// Every atom's valence field is left 0 — "no marking" — which is what makes
-/// OpenBabel fill the default valence with implicit hydrogens. Writing the
-/// atom's real valence there (as OpenBabel's own mol writer does) instead pins
-/// it to the hydrogen-less skeleton we started from.
+/// Serialize the editor's structure as an MDL V2000 mol block. The valence
+/// field stays 0, so OpenBabel fills the default valence with hydrogens.
 fn mol_block(src: &chembuider_rs::Molecule) -> String {
     let mut s = String::new();
     // Title / program / comment lines.
@@ -65,8 +49,7 @@ fn mol_block(src: &chembuider_rs::Molecule) -> String {
         ));
     }
 
-    // `M  CHG` properties rather than the atom block's legacy charge column,
-    // eight per line.
+    // `M  CHG` lines rather than the legacy charge column, eight per line.
     let charged: Vec<(usize, i8)> = src
         .atoms
         .iter()
@@ -89,37 +72,26 @@ fn mol_block(src: &chembuider_rs::Molecule) -> String {
 /// A converted structure, and anything the caller should tell the user about it.
 pub struct Converted {
     pub mol: Molecule,
-    /// Set when the builder never managed a clean geometry and the structure
-    /// handed back has atoms closer together than they should be. The molecule
-    /// is still usable — this is a note, not a failure.
+    /// Atoms are closer than they should be; the molecule is still usable.
     pub warning: Option<String>,
 }
 
-/// Convert the editor's 2D structure into a 3D OpenBabel molecule: explicit
-/// hydrogens added and an initial geometry generated.
-///
-/// `ff_id` is the force field the caller is about to show an energy for. A
-/// less-than-clean geometry is only accepted if that particular field can make a
-/// real number out of it: how close two atoms may get before `1/r` stops meaning
-/// anything is the force field's business rather than something a distance
-/// threshold here can decide, and the user can switch fields between presses.
+/// Convert the editor's 2D structure into a 3D OpenBabel molecule with explicit
+/// hydrogens. A geometry is accepted only if force field `ff_id` gives it a
+/// usable energy.
 pub fn to_ob_molecule(src: &chembuider_rs::Molecule, ff_id: &str) -> Result<Converted, String> {
     if src.atoms.is_empty() {
         return Err("構造が空です。まず左側で原子を描いてください。".to_string());
     }
 
-    // Check symbols before serializing: `atomic_number` reports an unknown
-    // element as 0 rather than an error, and the mol block would carry the bad
-    // symbol into a vaguer parse failure.
+    // Otherwise the bad symbol surfaces as a vaguer parse failure.
     for a in &src.atoms {
         if openbabel::elements::atomic_number(&a.element) == 0 {
             return Err(format!("未知の元素記号です: {}", a.element));
         }
     }
 
-    // Two atoms drawn on top of each other send OpenBabel's builder to NaN, and
-    // it reports success anyway (see below). Catching it here is what lets us
-    // name the actual mistake instead of describing the symptom.
+    // Overlapping atoms send OpenBabel's builder to NaN; name the cause instead.
     if let Some((a, b)) = coincident_atoms(src) {
         return Err(format!(
             "原子 {a} と {b} がほぼ同じ位置にあります。重なった原子を削除してください。"
@@ -128,27 +100,18 @@ pub fn to_ob_molecule(src: &chembuider_rs::Molecule, ff_id: &str) -> Result<Conv
 
     let block = mol_block(src);
 
-    // OpenBabel's 3D builder is not deterministic, and on some perfectly ordinary
-    // structures it fails outright a fraction of the time — 5-benzylidenebarbituric
-    // acid, for one, lands on overlapping atoms or NaN coordinates in roughly one
-    // attempt in eight. The failures are independent, so simply building again
-    // clears them; what is *not* acceptable is handing a broken geometry on,
-    // which is what happened before `validate_geometry` existed (see it for why
-    // OpenBabel's own success flag cannot be trusted).
-    //
-    // Each attempt re-parses, because a failed `generate_3d` leaves its wreckage
-    // in the molecule it was given.
+    // OpenBabel's builder is random and fails on some ordinary structures (about
+    // one attempt in eight for 5-benzylidenebarbituric acid), so retry. Each
+    // attempt re-parses: a failed `generate_3d` leaves the molecule broken.
     const ATTEMPTS: usize = 5;
     let mut last_err = String::new();
-    // The best structure seen so far that is usable even if not clean, kept so a
-    // run of unlucky attempts still hands the user something to work with.
+    // The first cramped but usable structure, returned if none is clean.
     let mut fallback: Option<(Molecule, String)> = None;
 
     for _ in 0..ATTEMPTS {
         let mut mol =
             Molecule::parse(&block, "mol").map_err(|e| format!("構造の解釈に失敗しました: {e}"))?;
 
-        // The reader gave us implicit hydrogens; MM and the viewer need real atoms.
         mol.add_hydrogens();
         if !mol.generate_3d() {
             last_err = "3D 構造の生成に失敗しました。".to_string();
@@ -157,8 +120,6 @@ pub fn to_ob_molecule(src: &chembuider_rs::Molecule, ff_id: &str) -> Result<Conv
 
         let note = match inspect_geometry(&mol) {
             Geometry::Clean => None,
-            // Close contacts are ugly, not fatal: the viewer draws the structure
-            // and the force field pulls the atoms apart.
             Geometry::Cramped(msg) => Some(msg),
             Geometry::Unusable(msg) => {
                 last_err = msg;
@@ -166,12 +127,7 @@ pub fn to_ob_molecule(src: &chembuider_rs::Molecule, ff_id: &str) -> Result<Conv
             }
         };
 
-        // The geometry checks catch the shapes we know about; the energy catches
-        // the rest. Measured over 400 builds of a structure OBBuilder struggles
-        // with, one press in two hundred came back geometrically *clean* and yet
-        // carried an energy of 1e8 — a strain the distance tests have no way to
-        // see. Since the energy is the number the user is about to be shown, it
-        // is also the right thing to judge the attempt by.
+        // About one clean-looking build in two hundred still has an energy of 1e8.
         let Some(_) = usable_energy(&mol, ff_id) else {
             last_err = "3D 構造の生成に失敗しました（エネルギーが異常な値になりました）。\
                         もう一度お試しください。"
@@ -188,9 +144,6 @@ pub fn to_ob_molecule(src: &chembuider_rs::Molecule, ff_id: &str) -> Result<Conv
         }
     }
 
-    // Every attempt was flawed. Prefer handing back a cramped structure over
-    // refusing outright — the user asked for a 3D structure, and this one draws,
-    // minimizes and exports; it just wants the force field run over it.
     if let Some((mol, msg)) = fallback {
         return Ok(Converted {
             mol,
@@ -205,63 +158,25 @@ pub fn to_ob_molecule(src: &chembuider_rs::Molecule, ff_id: &str) -> Result<Conv
     ))
 }
 
-/// A structure this app builds is drawn by hand in the 2D editor, so it runs to
-/// tens of atoms and lands in the tens or hundreds of kJ/mol. The failed builds
-/// this guards against come back at 1e6 and above, so there are two orders of
-/// magnitude of daylight and the exact ceiling is not delicate. Force fields
-/// differ in unit (kcal/mol against kJ/mol) but only by a factor of four, which
-/// at this scale changes nothing.
+/// Hand-drawn structures land in the tens or hundreds of kJ/mol; failed builds
+/// at 1e6 and above.
 const ENERGY_CEILING: f64 = 1.0e5;
 
-/// The molecule's energy under `ff_id`, if it is a number the app can show and
-/// minimize from.
-///
-/// `Molecule::energy` returns `Some(NaN)` and `Some(inf)` as ordinary values —
-/// the FFI marks the call successful before it has looked at the result — so
-/// every caller has to check, and this is where that happens.
+/// The energy under `ff_id`, if usable; `Molecule::energy` can return
+/// `Some(NaN)` or `Some(inf)`.
 fn usable_energy(mol: &Molecule, ff_id: &str) -> Option<f64> {
     mol.energy(ff_id)
         .filter(|e| e.is_finite() && e.abs() <= ENERGY_CEILING)
 }
 
-/// What OpenBabel actually produced, as opposed to what it reported.
 enum Geometry {
     Clean,
-    /// Usable, but with atoms closer than any real contact. Draws, minimizes and
-    /// exports; it just looks wrong until a force field has been run over it.
+    /// Non-bonded atoms closer than any real contact; minimizing fixes it.
     Cramped(String),
-    /// Nothing downstream can do anything with this.
     Unusable(String),
 }
 
-/// Sort a geometry OpenBabel reported as a success into the three cases above.
-///
-/// `generate_3d` returning true is not enough. When OBBuilder cannot place an
-/// atom it fails in one of two ways, and calls both of them success:
-///
-/// * it writes **NaN coordinates** (printing "There exists NaN in calculated
-///   coordinates" to stderr and nothing else), or
-/// * it writes finite coordinates with **two atoms on the same point**, which
-///   stays invisible until a force field divides by that zero distance and every
-///   energy comes back NaN.
-///
-/// Either way the structure flows on to the viewer, which draws nothing, and to
-/// the energy badge, which reads `E NaN` — with no error raised anywhere. That
-/// silent failure is precisely what "the structure won't go 3D" looks like from
-/// the outside, so both stay `Unusable`.
-///
-/// Atoms that are merely *too close* are a different matter. They come from the
-/// same unlucky builder run, but the distance is still non-zero, so the energy
-/// is finite, the viewer draws the structure and minimization pulls it apart.
-/// Refusing those meant a structure the user could have fixed in one click was
-/// thrown away instead, so they are `Cramped` and flow on with a warning.
-/// Name an atom the way the rest of the app does — element symbol plus its
-/// 1-based position, `C9` rather than `原子 9`.
-///
-/// A bare number is not something the user can find: nothing in the 2D editor
-/// shows atom indices, and `add_hydrogens` runs before `generate_3d`, so a high
-/// number is often a hydrogen they never drew. The symbol at least says which
-/// kind of atom is meant, and marks the added hydrogens as hydrogens.
+/// Element symbol plus 1-based index, e.g. `C9`.
 fn atom_name(atom: &openbabel::Atom<'_>, index: usize) -> String {
     format!(
         "{}{}",
@@ -270,12 +185,11 @@ fn atom_name(atom: &openbabel::Atom<'_>, index: usize) -> String {
     )
 }
 
+/// Check a geometry `generate_3d` reported as a success: OBBuilder can still
+/// write NaN, runaway or coincident coordinates.
 fn inspect_geometry(mol: &Molecule) -> Geometry {
     let coords = coordinates(mol);
 
-    // A conformer read that comes back short leaves every loop below vacuously
-    // satisfied, so the structure would be pronounced Clean and then panic on
-    // the first index in `to_viewer_molecule`.
     if coords.len() != mol.num_atoms() as usize {
         return Geometry::Unusable(
             "3D 構造の生成に失敗しました（座標を読み出せませんでした）。".to_string(),
@@ -290,13 +204,8 @@ fn inspect_geometry(mol: &Molecule) -> Geometry {
         );
     }
 
-    // No molecule this app builds is anywhere near this wide. When OBBuilder
-    // cannot place an atom it sometimes flings it off to a finite but absurd
-    // coordinate rather than writing NaN — values up to 1e243 Å have been
-    // observed — and the rest of the structure then collapses in on itself. That
-    // collapse on its own reads as a merely tight contact, so without this bound
-    // the runaway is misfiled as recoverable and handed on, and its energy is
-    // `inf`.
+    // OBBuilder sometimes flings an atom to an absurd coordinate (up to 1e243 Å)
+    // and collapses the rest, which would otherwise read as merely cramped.
     const MAX_COORD: f64 = 1.0e4;
     if let Some(v) = coords
         .iter()
@@ -310,15 +219,9 @@ fn inspect_geometry(mol: &Molecule) -> Geometry {
         ));
     }
 
-    // Below this a pair is effectively one point and every force field's `1/r`
-    // terms stop meaning anything.
     const COINCIDENT: f64 = 1e-3;
-    // Bonded atoms are legitimately this close — a C–H bond is about 1.09 Å — so
-    // what actually signals a failed build is two atoms that are *not* bonded
-    // sitting on top of each other. Nothing non-bonded comes near 1.2 Å in a
-    // real structure. Measured over 8000 builds, the bad ones land between 0.5
-    // and 1.1 Å, which the old flat 0.5 Å bound waved through as Clean while the
-    // energy ran to 1e14.
+    // Bonded (and 1-3) atoms may be closer; failed builds put non-bonded pairs at
+    // 0.5–1.1 Å.
     const MIN_NONBONDED: f64 = 1.2;
 
     let atoms: Vec<_> = mol.atoms().collect();
@@ -345,8 +248,6 @@ fn inspect_geometry(mol: &Molecule) -> Geometry {
                      2D 構造を描き直すか、原子の配置を広げてみてください。"
                 ));
             }
-            // Only reached for pairs already known to be close, so the cost of
-            // asking OpenBabel about the topology is paid a handful of times.
             let bonded = atoms[i].is_connected(&atoms[j]) || atoms[i].is_one_three(&atoms[j]);
             if !bonded {
                 cramped.get_or_insert(msg);
@@ -360,12 +261,8 @@ fn inspect_geometry(mol: &Molecule) -> Geometry {
     }
 }
 
-/// The first pair of atoms drawn close enough together to be the same point, as
-/// 1-based indices for the message.
-///
-/// The editor has no fixed unit — a structure drawn by clicking is in the tens,
-/// one built in a test is around 1.4 per bond — so the threshold is relative to
-/// the shortest bond actually drawn rather than an absolute distance.
+/// The first pair of atoms drawn on the same point, as 1-based indices. The
+/// editor has no fixed unit, so the threshold is relative to the drawn bonds.
 fn coincident_atoms(src: &chembuider_rs::Molecule) -> Option<(usize, usize)> {
     let dist = |p: [f32; 2], q: [f32; 2]| ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
 
@@ -379,16 +276,13 @@ fn coincident_atoms(src: &chembuider_rs::Molecule) -> Option<(usize, usize)> {
     if lengths.is_empty() {
         return None; // nothing bonded yet: no scale to judge against
     }
-    // The median, not the minimum: an overlapping pair is usually bonded to each
-    // other, and a near-zero-length bond would otherwise set the scale by which
-    // it is then judged normal.
+    // The median: the overlapping pair is usually bonded, so the minimum would
+    // be the near-zero bond itself.
     lengths.sort_by(|a, b| a.total_cmp(b));
     let typical = lengths[lengths.len() / 2];
     if typical <= 0.0 {
         return None;
     }
-    // A tenth of a normal bond: far below any real one, far above the jitter
-    // between two deliberate clicks.
     let limit = typical * 0.1;
 
     for i in 0..src.atoms.len() {
@@ -401,8 +295,7 @@ fn coincident_atoms(src: &chembuider_rs::Molecule) -> Option<(usize, usize)> {
     None
 }
 
-/// Bulk coordinate read — one lock, versus a lock and three FFI calls per atom
-/// through `Atom::coords()`.
+/// All coordinates (Å) in one OpenBabel call when possible.
 pub(crate) fn coordinates(mol: &Molecule) -> Vec<[f64; 3]> {
     mol.conformer_coordinates(0).unwrap_or_else(|| {
         mol.atoms()
@@ -414,8 +307,7 @@ pub(crate) fn coordinates(mol: &Molecule) -> Vec<[f64; 3]> {
     })
 }
 
-/// Build the viewer molecule from the current geometry. Positions are scaled
-/// Å → nm (× 0.1) to match the viewer's loaders.
+/// Build the viewer molecule, which works in nm.
 pub fn to_viewer_molecule(mol: &Molecule) -> moleucle_3dview_rs::Molecule {
     use lin_alg::f32::Vec3 as FVec3;
     use moleucle_3dview_rs::molecule::{Atom, Bond, Element};
@@ -438,9 +330,7 @@ pub fn to_viewer_molecule(mol: &Molecule) -> moleucle_3dview_rs::Molecule {
         })
         .collect();
 
-    // OpenBabel keeps aromatic rings Kekulé in `order` (1/2) with aromaticity on
-    // a separate flag, so these are already the 1–3 the viewer draws as parallel
-    // lines. Order 5 is a file-format convention, not something `order` returns.
+    // `order` stays Kekulé (1–3) for aromatic rings, as the viewer needs.
     let bonds = mol
         .bonds()
         .map(|b| Bond {
