@@ -125,17 +125,10 @@ pub enum MmState {
         /// Set once `Done` arrives; the queue still drains before we go idle.
         finished: Option<(Molecule, Outcome, bool)>,
         ff: FfKind,
-        /// Steps accumulated by earlier runs — OpenBabel restarts its step count
-        /// from zero each run, but the badge counts across runs.
-        base: usize,
-        /// Steps counted within this run, across segments.
-        run_steps: usize,
-        /// Last frame step seen; resets each segment, so deltas drive run_steps.
+        /// Steps shown on the badge, counted across runs and segments.
+        steps: usize,
+        /// Last frame step seen; OpenBabel restarts it at each segment.
         last_step: u32,
-        /// Set by [`MmState::cancel`]. Playback then keeps only the newest frame
-        /// of whatever is queued, so stopping is immediate even when the worker
-        /// has already run far ahead of the animation.
-        cancelled: bool,
         badge: Option<Badge>,
     },
 }
@@ -288,7 +281,7 @@ impl MmState {
 
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        let base = badge.map(|b| b.steps).unwrap_or(0);
+        let steps = badge.map(|b| b.steps).unwrap_or(0);
         let worker_cancel = Arc::clone(&cancel);
         let worker_ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -315,10 +308,8 @@ impl MmState {
             queue: VecDeque::new(),
             finished: None,
             ff,
-            base,
-            run_steps: 0,
+            steps,
             last_step: 0,
-            cancelled: false,
             badge,
         };
     }
@@ -334,15 +325,8 @@ impl MmState {
     /// its newest frame ends it now, and keeps the displayed geometry equal to
     /// the molecule's, which is what makes an export match what is on screen.
     pub fn cancel(&mut self) {
-        if let MmState::Running {
-            cancel,
-            queue,
-            cancelled,
-            ..
-        } = self
-        {
+        if let MmState::Running { cancel, queue, .. } = self {
             cancel.store(true, Ordering::Relaxed);
-            *cancelled = true;
             keep_last(queue);
         }
     }
@@ -350,29 +334,20 @@ impl MmState {
     /// Advance one frame: drain whatever the worker has sent, then emit the next
     /// queued frame.
     pub fn poll(&mut self) -> PollOutcome {
-        // Check before taking ownership: a `replace` whose value then fails to
-        // match would *drop* the state it pulled out — and this runs on every
-        // repaint, so an `Idle` molecule would vanish the moment it went idle.
-        if !self.is_running() {
-            return PollOutcome::Idle;
-        }
         let MmState::Running {
             rx,
             cancel,
-            mut queue,
-            mut finished,
+            queue,
+            finished,
             ff,
-            base,
-            run_steps,
+            steps,
             last_step,
-            cancelled,
             badge,
-        } = std::mem::replace(self, MmState::Empty)
+        } = self
         else {
-            unreachable!("just checked is_running");
+            return PollOutcome::Idle;
         };
 
-        // Take everything that has arrived since the last repaint.
         loop {
             match rx.try_recv() {
                 Ok(WorkerMsg::Chunk(frames)) => queue.extend(frames),
@@ -380,10 +355,11 @@ impl MmState {
                     mol,
                     outcome,
                     failed,
-                }) => finished = Some((mol, outcome, failed)),
+                }) => *finished = Some((mol, outcome, failed)),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     if finished.is_none() {
+                        *self = MmState::Empty;
                         return PollOutcome::Failed(
                             "最小化スレッドが異常終了しました。".to_string(),
                         );
@@ -393,83 +369,43 @@ impl MmState {
             }
         }
 
-        // A cancelled run keeps only the newest frame of whatever the worker
-        // sent while we were away, so late chunks cannot restart the backlog.
-        if cancelled {
-            keep_last(&mut queue);
+        // After a cancel, chunks the worker sent meanwhile must not restart the
+        // backlog.
+        if cancel.load(Ordering::Relaxed) {
+            keep_last(queue);
         }
 
-        // Frames first: play out everything received before settling the run, so
-        // the animation never skips its tail.
+        // Play out every frame before settling, so the animation keeps its tail.
         if let Some(f) = queue.pop_front() {
+            // A step that did not advance starts a new segment.
+            let delta = if f.step > *last_step {
+                f.step - *last_step
+            } else {
+                f.step
+            };
+            *steps += delta as usize;
+            *last_step = f.step;
+            *badge = Badge::new(f.energy, ff.energy_unit(), *steps, Outcome::Running);
             let coords = f
                 .coordinates
                 .iter()
                 .map(|p| [p[0] as f32, p[1] as f32, p[2] as f32])
                 .collect();
-            // `f.step` counts within its own segment and restarts at the next
-            // one, so accumulate deltas: a step that failed to advance means a
-            // fresh segment, whose delta is the whole of `f.step`.
-            let delta = if f.step > last_step {
-                f.step - last_step
-            } else {
-                f.step
-            };
-            let run_steps = run_steps + delta as usize;
-            let last_step = f.step;
-            let badge = Badge::new(
-                f.energy,
-                ff.energy_unit(),
-                base + run_steps,
-                Outcome::Running,
-            );
-            *self = MmState::Running {
-                rx,
-                cancel,
-                queue,
-                finished,
-                ff,
-                base,
-                run_steps,
-                last_step,
-                cancelled,
-                badge,
-            };
             return PollOutcome::Frame(coords);
         }
 
-        match finished {
-            // Worker done and the queue is empty: settle.
-            Some((mol, outcome, failed)) => {
-                if failed {
-                    *self = MmState::Idle { mol, badge };
-                    return PollOutcome::Failed(format!(
-                        "{} 力場での最小化に失敗しました。",
-                        ff.ob_id()
-                    ));
-                }
-                // Stamp how the run ended onto the last frame's readings.
-                let badge = badge.map(|b| Badge { outcome, ..b });
-                *self = MmState::Idle { mol, badge };
-                PollOutcome::Idle
-            }
-            // Still working, nothing queued yet.
-            None => {
-                *self = MmState::Running {
-                    rx,
-                    cancel,
-                    queue,
-                    finished,
-                    ff,
-                    base,
-                    run_steps,
-                    last_step,
-                    cancelled,
-                    badge,
-                };
-                PollOutcome::Waiting
-            }
+        let Some((mol, outcome, failed)) = finished.take() else {
+            return PollOutcome::Waiting;
+        };
+        let (ff, badge) = (*ff, *badge);
+        if failed {
+            *self = MmState::Idle { mol, badge };
+            return PollOutcome::Failed(format!("{} 力場での最小化に失敗しました。", ff.ob_id()));
         }
+        // Stamp how the run ended onto the last frame's readings.
+        let badge = badge.map(|b| Badge { outcome, ..b });
+        *self = MmState::Idle { mol, badge };
+        PollOutcome::Idle
     }
 }
 
