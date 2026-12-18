@@ -490,8 +490,8 @@ impl App {
         let pending_constraint = self
             .edit
             .constraint_atoms(kind)
-            .and_then(|atoms| constraints::Constraint::from_current(kind, atoms, mol))
-            .map(|c| c.target());
+            .and_then(|atoms| constraints::Constraint::new(kind, atoms, 0.0))
+            .map(|c| c.measure(mol));
         let constraint_values = self
             .edit
             .constraints

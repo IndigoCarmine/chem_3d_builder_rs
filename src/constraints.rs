@@ -92,14 +92,6 @@ impl Constraint {
         })
     }
 
-    /// Build a restraint of `kind` over `atoms`, targeting whatever the
-    /// geometry currently reads. `None` if the wrong number of atoms is given.
-    pub fn from_current(kind: Kind, atoms: &[u32], mol: &openbabel::Molecule) -> Option<Self> {
-        let mut c = Self::new(kind, atoms, 0.0)?;
-        c.set_target(c.measure(mol));
-        Some(c)
-    }
-
     /// What the geometry currently reads for this restraint's atoms, for showing
     /// the user how far the structure is from the target.
     pub fn measure(&self, mol: &openbabel::Molecule) -> f64 {
