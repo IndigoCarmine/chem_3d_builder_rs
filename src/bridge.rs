@@ -128,12 +128,12 @@ pub fn to_ob_molecule(src: &chembuider_rs::Molecule, ff_id: &str) -> Result<Conv
         };
 
         // About one clean-looking build in two hundred still has an energy of 1e8.
-        let Some(_) = usable_energy(&mol, ff_id) else {
+        if !energy_is_usable(&mol, ff_id) {
             last_err = "3D 構造の生成に失敗しました（エネルギーが異常な値になりました）。\
                         もう一度お試しください。"
                 .to_string();
             continue;
-        };
+        }
 
         match note {
             None => return Ok(Converted { mol, warning: None }),
@@ -162,11 +162,10 @@ pub fn to_ob_molecule(src: &chembuider_rs::Molecule, ff_id: &str) -> Result<Conv
 /// at 1e6 and above.
 const ENERGY_CEILING: f64 = 1.0e5;
 
-/// The energy under `ff_id`, if usable; `Molecule::energy` can return
-/// `Some(NaN)` or `Some(inf)`.
-fn usable_energy(mol: &Molecule, ff_id: &str) -> Option<f64> {
+/// `Molecule::energy` can return `Some(NaN)` or `Some(inf)`.
+fn energy_is_usable(mol: &Molecule, ff_id: &str) -> bool {
     mol.energy(ff_id)
-        .filter(|e| e.is_finite() && e.abs() <= ENERGY_CEILING)
+        .is_some_and(|e| e.is_finite() && e.abs() <= ENERGY_CEILING)
 }
 
 enum Geometry {
