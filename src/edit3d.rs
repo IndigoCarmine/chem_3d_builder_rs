@@ -166,7 +166,7 @@ impl Edit3d {
     /// The newest `arity` picked atoms, in pick order: what a restraint of
     /// `kind` would be built over. `None` until enough atoms are picked.
     pub fn constraint_atoms(&self, kind: Kind) -> Option<&[u32]> {
-        let n = Constraint::arity(kind);
+        let n = kind.arity();
         (self.picked.len() >= n).then(|| &self.picked[self.picked.len() - n..])
     }
 
@@ -527,7 +527,7 @@ pub fn panel(
                 ui.label(
                     RichText::new(format!(
                         "3D ビューで原子を{}つ左クリックしてください。",
-                        Constraint::arity(kind)
+                        kind.arity()
                     ))
                     .size(11.0)
                     .color(PAL.label),

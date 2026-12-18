@@ -30,15 +30,6 @@ pub enum Constraint {
 pub const FORCE_FACTOR: f64 = 1.0e8;
 
 impl Constraint {
-    /// How many atoms this kind of restraint needs.
-    pub fn arity(kind: Kind) -> usize {
-        match kind {
-            Kind::Distance => 2,
-            Kind::Angle => 3,
-            Kind::Torsion => 4,
-        }
-    }
-
     pub fn kind(&self) -> Kind {
         match self {
             Constraint::Distance { .. } => Kind::Distance,
@@ -76,7 +67,7 @@ impl Constraint {
     /// Build a restraint of `kind` over `atoms` aimed at `target`. `None` if the
     /// wrong number of atoms is given.
     pub fn new(kind: Kind, atoms: &[u32], target: f64) -> Option<Self> {
-        if atoms.len() != Self::arity(kind) {
+        if atoms.len() != kind.arity() {
             return None;
         }
         Some(match kind {
@@ -104,29 +95,9 @@ impl Constraint {
     /// Build a restraint of `kind` over `atoms`, targeting whatever the
     /// geometry currently reads. `None` if the wrong number of atoms is given.
     pub fn from_current(kind: Kind, atoms: &[u32], mol: &openbabel::Molecule) -> Option<Self> {
-        if atoms.len() != Self::arity(kind) {
-            return None;
-        }
-        Some(match kind {
-            Kind::Distance => Constraint::Distance {
-                a: atoms[0],
-                b: atoms[1],
-                length: mol.distance(atoms[0], atoms[1]),
-            },
-            Kind::Angle => Constraint::Angle {
-                a: atoms[0],
-                b: atoms[1],
-                c: atoms[2],
-                degrees: mol.angle(atoms[0], atoms[1], atoms[2]),
-            },
-            Kind::Torsion => Constraint::Torsion {
-                a: atoms[0],
-                b: atoms[1],
-                c: atoms[2],
-                d: atoms[3],
-                degrees: mol.torsion(atoms[0], atoms[1], atoms[2], atoms[3]),
-            },
-        })
+        let mut c = Self::new(kind, atoms, 0.0)?;
+        c.set_target(c.measure(mol));
+        Some(c)
     }
 
     /// What the geometry currently reads for this restraint's atoms, for showing
@@ -162,6 +133,15 @@ pub enum Kind {
 
 impl Kind {
     pub const ALL: &'static [Kind] = &[Kind::Distance, Kind::Angle, Kind::Torsion];
+
+    /// How many atoms this kind of restraint needs.
+    pub fn arity(self) -> usize {
+        match self {
+            Kind::Distance => 2,
+            Kind::Angle => 3,
+            Kind::Torsion => 4,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
