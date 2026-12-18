@@ -346,11 +346,10 @@ impl App {
             return; // user cancelled
         };
 
-        if let Err(e) = self.write_image(&path, kind) {
-            self.error = Some(format!("画像の保存に失敗しました: {e}"));
-        } else {
-            self.error = None;
-        }
+        self.error = self
+            .write_image(&path, kind)
+            .err()
+            .map(|e| format!("画像の保存に失敗しました: {e}"));
     }
 
     fn write_image(&self, path: &std::path::Path, kind: ImageKind) -> Result<(), String> {
@@ -531,11 +530,7 @@ impl App {
         let Some(coords) = self.edit.pop_undo() else {
             return;
         };
-        if let Err(e) = self.commit_geometry(&coords) {
-            self.error = Some(e);
-        } else {
-            self.error = None;
-        }
+        self.error = self.commit_geometry(&coords).err();
     }
 
     /// Resolve the selection against the molecule once a frame: refresh the
@@ -777,27 +772,12 @@ impl App {
     }
 }
 
-/// How many bonds in `mol` can be turned at all.
-///
-/// A refusal that only says "this bond cannot be turned" leaves the user
-/// clicking bonds one by one to find out whether *any* of them can — on a fused
-/// aromatic system the answer is often one, or none, and nothing on screen
-/// distinguishes them. Saying how many exist turns a hunt into a decision.
-fn rotatable_bond_count(mol: &openbabel::Molecule) -> usize {
-    mol.bonds().filter(|b| b.is_rotor()).count()
-}
-
-/// Append the molecule-wide count to a refusal, so it says what *would* work.
+/// Append how many bonds in `mol` can turn at all, so a refusal says whether
+/// trying other bonds is worthwhile.
 fn with_rotatable_hint(message: &str, mol: &openbabel::Molecule) -> String {
-    match rotatable_bond_count(mol) {
-        0 => format!(
-            "{message}
-この分子に回転できる結合はありません。"
-        ),
-        n => format!(
-            "{message}
-この分子で回転できる結合は {n} 本です。"
-        ),
+    match mol.bonds().filter(|b| b.is_rotor()).count() {
+        0 => format!("{message}\nこの分子に回転できる結合はありません。"),
+        n => format!("{message}\nこの分子で回転できる結合は {n} 本です。"),
     }
 }
 
