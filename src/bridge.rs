@@ -176,12 +176,15 @@ enum Geometry {
 }
 
 /// Element symbol plus 1-based index, e.g. `C9`.
-fn atom_name(atom: &openbabel::Atom<'_>, index: usize) -> String {
-    format!(
-        "{}{}",
-        openbabel::elements::symbol(atom.atomic_number()),
-        index + 1
-    )
+pub fn atom_label(mol: &Molecule, index: u32) -> String {
+    match mol.atom(index) {
+        Some(a) => format!(
+            "{}{}",
+            openbabel::elements::symbol(a.atomic_number()),
+            index + 1
+        ),
+        None => format!("#{}", index + 1),
+    }
 }
 
 /// Check a geometry `generate_3d` reported as a success: OBBuilder can still
@@ -235,8 +238,8 @@ fn inspect_geometry(mol: &Molecule) -> Geometry {
             let d = d2.sqrt();
             let msg = format!(
                 "{} と {} が近すぎます: {:.3} Å。",
-                atom_name(&atoms[i], i),
-                atom_name(&atoms[j], j),
+                atom_label(mol, i as u32),
+                atom_label(mol, j as u32),
                 d
             );
 

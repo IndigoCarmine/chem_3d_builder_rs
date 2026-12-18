@@ -25,6 +25,7 @@ mod test_support;
 mod theme;
 mod viewport3d;
 
+use bridge::atom_label;
 use chembuider_rs::{ChemStructEditor, Config};
 use edit3d::{Action, Edit3d, Readout};
 use eframe::egui;
@@ -796,7 +797,6 @@ impl App {
     }
 }
 
-/// `C3`-style label for an atom, for messages and the selection panel.
 /// How many bonds in `mol` can be turned at all.
 ///
 /// A refusal that only says "this bond cannot be turned" leaves the user
@@ -818,17 +818,6 @@ fn with_rotatable_hint(message: &str, mol: &openbabel::Molecule) -> String {
             "{message}
 この分子で回転できる結合は {n} 本です。"
         ),
-    }
-}
-
-fn atom_label(mol: &openbabel::Molecule, index: u32) -> String {
-    match mol.atom(index) {
-        Some(a) => format!(
-            "{}{}",
-            openbabel::elements::symbol(a.atomic_number()),
-            index + 1
-        ),
-        None => format!("#{}", index + 1),
     }
 }
 
