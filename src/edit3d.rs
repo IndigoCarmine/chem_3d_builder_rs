@@ -1,14 +1,5 @@
-//! State and side panel for editing the 3D structure directly: the selection
-//! made by clicking in the viewport, the dihedral rotation it arms, and the
-//! distance solver that runs on a pair of atoms.
-//!
-//! This module only works out *what* the user asked for. Carrying it out needs
-//! the molecule, the viewer and the energy badge at once, so the panel returns
-//! an [`Action`] and `main.rs` applies it.
-
-/// The most atoms any one consumer of `picked` needs: four, for a dihedral
-/// restraint. The solver takes two of them, an angle restraint three.
-const MAX_PICKED: usize = 4;
+//! Selection state and side panel for editing the 3D structure. The panel only
+//! returns an [`Action`]; `main.rs` carries it out.
 
 use crate::constraints::{Constraint, Kind};
 use crate::dihedral::Selection;
@@ -18,26 +9,22 @@ use crate::viewport3d::Hit;
 use egui::RichText;
 use moleucle_3dview_rs::{AtomGroup, AtomGroupState, AtomPairState};
 
-/// How far one wheel notch turns a bond, in degrees. Modifiers scale it: the
-/// default is for finding a rough conformation, Shift for settling on one,
-/// Ctrl for sweeping through a full turn quickly.
+/// Most atoms any consumer of `picked` needs (a dihedral restraint).
+const MAX_PICKED: usize = 4;
+
+/// Degrees per wheel notch: plain, Shift, Ctrl.
 pub const STEP_DEGREES: f64 = 5.0;
 pub const STEP_FINE_DEGREES: f64 = 1.0;
 pub const STEP_COARSE_DEGREES: f64 = 15.0;
 
-/// How many geometry snapshots to keep. The 2D editor caps its undo stack at 50
-/// whole-molecule clones; these are coordinate arrays for a structure that is
-/// usually far smaller, but 20 is plenty for feeling out a conformation.
 const UNDO_DEPTH: usize = 20;
 
 const ANCHOR_COLOR: (f32, f32, f32) = (0.98, 0.66, 0.15);
 const BOND_COLOR: (f32, f32, f32) = (0.20, 0.75, 0.95);
 const IK_COLOR: (f32, f32, f32) = (0.85, 0.30, 0.80);
-/// The half of the molecule the wheel would swing. Deliberately pale: it can
-/// cover most of the structure, and it is context rather than a selection.
+/// Pale: it can cover most of the structure.
 const MOVING_COLOR: (f32, f32, f32) = (0.45, 0.55, 0.70);
 
-/// What `main.rs` should do once the panel and the viewport have been read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     /// Turn the selected bond by this many degrees.
@@ -48,8 +35,7 @@ pub enum Action {
     Undo,
 }
 
-/// Which goal the radio buttons are on. Kept apart from [`Goal`] so the typed
-/// distance survives a trip through the other two options.
+/// The selected goal, kept apart from [`Goal`] so the typed distance survives.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GoalKind {
     #[default]
@@ -58,71 +44,43 @@ pub enum GoalKind {
     Near,
 }
 
-/// What the panel needs to know about the molecule to draw itself.
-///
-/// Gathered by `main.rs`, because every read takes OpenBabel's global lock and
-/// the panel should not be the thing deciding when that is safe.
+/// Molecule readings the panel shows, gathered by `main.rs`.
 #[derive(Clone, Debug, Default)]
 pub struct Readout {
-    /// Torsion of the armed rotation.
     pub torsion_degrees: Option<f64>,
-    /// Why the selected bond cannot be turned, when it cannot.
-    ///
-    /// Clicking a ring or terminal bond is an easy mistake to make — nothing on
-    /// screen distinguishes them — and without this the panel would answer by
-    /// showing the same "pick an anchor and a bond" hint the user had just
-    /// followed.
+    /// Why the selected bond cannot be turned.
     pub rotation_error: Option<&'static str>,
-    /// Current separation of the two solver atoms.
     pub pair_distance: Option<f64>,
-    /// What a restraint of the panel's current kind would measure over the
-    /// picked atoms, or `None` if too few are picked.
+    /// What a restraint of the current kind would measure over the picked atoms.
     pub pending_constraint: Option<f64>,
-    /// What each existing restraint measures right now, in the same order as
-    /// `Edit3d::constraints`, so the panel can show the drift from target.
+    /// Current value of each of `Edit3d::constraints`.
     pub constraint_values: Vec<f64>,
 }
 
 #[derive(Default)]
 pub struct Edit3d {
     pub selection: Selection,
-    /// The two endpoints of `selection.bond`, resolved by `main.rs` so the
-    /// panel and the overlays can name them without reaching into OpenBabel.
+    /// Endpoints of `selection.bond`, resolved by `main.rs`.
     bond_atoms: Option<(u32, u32)>,
-    /// The atoms a turn of the wheel would move, likewise resolved upstream.
+    /// Atoms a turn of the wheel would move, resolved by `main.rs`.
     moving: Vec<u32>,
-    /// Atoms picked in the viewport, oldest first. Capped at the largest number
-    /// any consumer needs — three, for an angle restraint — and a click on an
-    /// atom already in the list removes it, so clicking toggles.
-    ///
-    /// The solver still works on a pair: it takes the newest two, which is the
-    /// same pair the old two-deep list would have held after the same clicks.
+    /// Atoms picked in the viewport, oldest first; clicking toggles.
     pub picked: Vec<u32>,
-    /// Restraints the next minimization will run under. Kept here because the
-    /// panel that edits them is this one; `main.rs` clones them into the worker.
+    /// Restraints for the next minimization.
     pub constraints: Vec<Constraint>,
-    /// Which restraint the "追加" button would build.
     pub constraint_kind: Kind,
-    /// Target box for the pending restraint.
     constraint_target: f64,
-    /// What `constraint_target` was last seeded for: the restraint kind and the
-    /// atoms picked at the time.
-    ///
-    /// Seeded once per selection rather than tracked every frame. A box rewritten
-    /// from the molecule on every pass cannot be typed into at all — the digits
-    /// are overwritten between keystrokes — and guarding that with the widget's
-    /// focus does not hold, because a `DragValue` in text-entry mode does not
-    /// report focus on the response the panel sees. It would also fight the user
-    /// during a minimization, when the measured value is moving under them.
+    /// The kind and atoms `constraint_target` was seeded for. Seeding once per
+    /// selection, not per frame, keeps the box typeable (`DragValue` in text
+    /// mode does not report focus).
     constraint_seeded_for: Option<(Kind, Vec<u32>)>,
     pub goal_kind: GoalKind,
     pub target_distance: f64,
-    /// Result of the last solve, shown until the next one.
+    /// Result of the last solve.
     pub report: Option<String>,
-    /// Geometry as it stood before each edit, newest last.
+    /// Geometry before each edit, newest last.
     undo: Vec<Vec<[f64; 3]>>,
-    /// Absolute-angle box. Tracks the molecule except while the user is in the
-    /// widget, where it would otherwise fight them for the value.
+    /// Absolute-angle box; follows the molecule unless `angle_active`.
     angle_input: f64,
     angle_active: bool,
 }
@@ -135,9 +93,7 @@ impl Edit3d {
         }
     }
 
-    /// Drop everything tied to one particular molecule. Called whenever the
-    /// molecule is replaced rather than edited — the indices would otherwise
-    /// point into a structure that no longer exists.
+    /// Drop everything tied to the current molecule, keeping the solver goal.
     pub fn reset(&mut self) {
         let (target, goal) = (self.target_distance, self.goal_kind);
         *self = Self::new();
@@ -145,17 +101,12 @@ impl Edit3d {
         self.goal_kind = goal;
     }
 
-    /// Publish what `main.rs` resolved the current selection into: the bond's
-    /// endpoints and the atoms that would swing. Both are cleared whenever the
-    /// selection does not name a usable rotation.
     pub fn set_resolved(&mut self, bond_atoms: Option<(u32, u32)>, moving: Vec<u32>) {
         self.bond_atoms = bond_atoms;
         self.moving = moving;
     }
 
-    /// A left click: an atom toggles in the solver pair, a bond becomes the
-    /// rotation axis, empty space clears both.
-    /// The newest two picked atoms — the pair the solver acts on.
+    /// The newest two picked atoms, which the solver acts on.
     pub fn ik_pair(&self) -> Option<[u32; 2]> {
         match self.picked[..] {
             [.., a, b] => Some([a, b]),
@@ -163,13 +114,14 @@ impl Edit3d {
         }
     }
 
-    /// The newest `arity` picked atoms, in pick order: what a restraint of
-    /// `kind` would be built over. `None` until enough atoms are picked.
+    /// The newest `kind.arity()` picked atoms, in pick order.
     pub fn constraint_atoms(&self, kind: Kind) -> Option<&[u32]> {
         let n = kind.arity();
         (self.picked.len() >= n).then(|| &self.picked[self.picked.len() - n..])
     }
 
+    /// A left click: an atom toggles in `picked`, a bond becomes the rotation
+    /// axis, empty space clears both.
     pub fn on_primary(&mut self, hit: Hit) {
         match hit {
             Hit::Atom(i) => {
@@ -206,8 +158,8 @@ impl Edit3d {
         }
     }
 
-    /// Degrees to turn for `lines` of wheel travel — one line per notch — or
-    /// `None` when nothing is armed or the wheel did not move.
+    /// Degrees to turn for `lines` of wheel travel, or `None` when nothing is
+    /// armed or the wheel did not move.
     pub fn wheel_degrees(&self, lines: f32, modifiers: egui::Modifiers) -> Option<f64> {
         if lines.abs() <= f32::EPSILON || !self.selection.is_armed() {
             return None;
@@ -233,9 +185,7 @@ impl Edit3d {
         self.undo.pop()
     }
 
-    /// Forget the history but keep the selection — for when the geometry is
-    /// replaced by something the snapshots no longer describe, such as the
-    /// result of a minimization run.
+    /// Forget the history but keep the selection.
     pub fn clear_undo(&mut self) {
         self.undo.clear();
     }
@@ -248,11 +198,8 @@ impl Edit3d {
         }
     }
 
-    /// The highlight overlays for the current selection.
-    ///
-    /// One atom can hold two roles at once — the anchor is often an end of the
-    /// solver pair. Overlapping groups stack spheres in the same place, so each
-    /// atom is assigned to exactly one group, most specific first.
+    /// Highlight overlays for the selection. Each atom goes into only the first
+    /// group that claims it, so spheres do not stack.
     pub fn overlays(&self) -> (AtomGroupState, AtomPairState) {
         let mut used: Vec<usize> = Vec::new();
         let mut groups: Vec<AtomGroup> = Vec::new();
@@ -286,7 +233,6 @@ impl Edit3d {
             }
             _ => Vec::new(),
         };
-        // Last, so anything already spoken for keeps its own colour.
         add(&self.moving, MOVING_COLOR);
 
         (
@@ -300,8 +246,7 @@ impl Edit3d {
     }
 }
 
-/// Draw the panel. `label_of` turns an atom index into something like `C3`;
-/// only `main.rs` can read the element out of the molecule.
+/// Draw the panel. `label_of` turns an atom index into something like `C3`.
 pub fn panel(
     ui: &mut egui::Ui,
     edit: &mut Edit3d,
@@ -352,8 +297,6 @@ pub fn panel(
         ui.label(RichText::new("二面角").size(12.0).color(PAL.label));
         match readout.torsion_degrees {
             Some(current) => {
-                // Follow the molecule unless the user is in the box; otherwise
-                // every frame would snap their half-set value back.
                 if !edit.angle_active {
                     edit.angle_input = current;
                 }
@@ -476,8 +419,6 @@ pub fn panel(
 
         match (&picked, readout.pending_constraint) {
             (Some(atoms), Some(current)) => {
-                // Seed on a change of selection, then leave it alone: what the
-                // user typed is theirs until they pick different atoms.
                 let key = (kind, atoms.clone());
                 if edit.constraint_seeded_for.as_ref() != Some(&key) {
                     edit.constraint_target = current;
@@ -494,9 +435,6 @@ pub fn panel(
                 });
 
                 ui.horizontal_wrapped(|ui| {
-                    // Snapping back to the measured value is the one-click
-                    // "hold this where it is", and it has to be a button now
-                    // that the box no longer follows the molecule.
                     if ui
                         .small_button("現在値")
                         .on_hover_text(format!("{current:.3} {}", kind.unit()))
@@ -556,9 +494,6 @@ pub fn panel(
                         .join("–");
                     ui.label(RichText::new(atoms).size(11.0));
 
-                    // Editable in place: the target that was right when the
-                    // restraint was added is often not the one wanted after
-                    // seeing what the minimization did with it.
                     let mut target = c.target();
                     if ui
                         .add(
